@@ -78,6 +78,71 @@ for (const record of JSON.parse(result.stdout)) {
 }
 ```
 
+## Detect activity during a fixed window
+
+Use `fileage --active [--duration <ms>] [--interval <ms>] [--json] [--] <path>...` to check for changes during a single observation window. A file modified just before the command starts can still be quiet. Observing a change cannot establish whether a process is still writing.
+
+```console
+$ fileage --active app.log archive.log missing.log
+app.log: activity observed
+archive.log: no activity observed
+missing.log: unknown (file not found)
+```
+
+The default duration is **5,000 ms**. Native directory notifications trigger metadata checks, with a periodic check every **250 ms** by default. When a watcher fails, periodic checks continue. Shorter intervals mean more metadata reads. To check files for ten seconds with a 500 ms interval, run `fileage --active --duration 10000 --interval 500 -- *.log`.
+
+- Supply flags once each, in any order before the paths. Use `--` before literal names such as `--active`. Timing flags require active mode. Choose one of `--active` and `--watch`.
+- Supply decimal integers from 50 through 2147483647 milliseconds. An explicit interval must fit within the duration. The default interval shortens to fit shorter windows.
+- All operands share a monotonic timer that starts after initial metadata collection. Fileage checks every operand again at the deadline and prints one final report. Initial and final reads, slow filesystems and scheduler delays can extend runtime.
+
+### Activity JSON and exit codes
+
+`fileage --active --json app.log archive.log missing.log` might produce this result and exit with code 2. The actual output is one newline-terminated JSON array on stdout, even for a single path.
+
+```json
+[
+  {"path":"app.log","status":"active","durationMs":5000,"intervalMs":250,"firstChange":"changed","error":null},
+  {"path":"archive.log","status":"quiet","durationMs":5000,"intervalMs":250,"firstChange":null,"error":null},
+  {"path":"missing.log","status":"unknown","durationMs":5000,"intervalMs":250,"firstChange":null,"error":{"code":"NOT_FOUND","message":"file not found"}}
+]
+```
+
+Each object has these six fields. `path` is the original string in input order, including duplicate operands. `durationMs` and `intervalMs` are the effective integer settings. Use the string `status` to interpret the remaining fields.
+
+| Status | Meaning | `firstChange` | `error` |
+| --- | --- | --- | --- |
+| `active` | A qualifying change was observed, even if a read also failed. | First of `changed`, `replaced`, `created`, `deleted`, `recreated` | null |
+| `quiet` | All samples succeeded and showed no change. | null | null |
+| `unknown` | At least one sample failed without a qualifying change. | null | First error with the same string `code` and `message` as age queries |
+
+Size changes and same-size mtime changes qualify. Replacement can be detected through device and inode identity. Appearance or disappearance of a regular file counts as path activity. Symlinks follow their targets. Persistent absence, dangling links, denied metadata and nonregular files yield unknown. Regaining access alone cannot establish activity.
+
+A timestamp update alone can trigger activity. Short-lived changes between checks can be missed, especially when native notifications are unavailable or coalesced. A same-size overwrite can be invisible when timestamp and identity are indistinguishable.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | At least one active operand and no unknown results. |
+| 1 | Every operand was quiet. |
+| 2 | Any unknown result, invalid active usage or fatal failure. Invalid usage writes diagnostics to stderr and leaves stdout empty. |
+| 130 / 143 | Handled SIGINT / SIGTERM during observation. Fileage cancels without a partial report. |
+
+Scripts and agents should parse the complete array whenever a report is available, including on exits 1 and 2. Check each status before acting on a mixed batch. For example, in a POSIX shell:
+
+```sh
+status=0
+fileage --active --json -- app.log worker.log > activity.json || status=$?
+case "$status" in
+  0) echo "Activity observed" ;;
+  1) echo "All quiet" ;;
+  2) if [ -s activity.json ]; then
+       echo "Check unknown paths in activity.json"
+     else
+       echo "Activity check failed" >&2
+     fi ;;
+  *) exit "$status" ;;
+esac
+```
+
 ## Monitor files continuously
 
 `fileage --watch [--json] [--] <path>...` follows each supplied pathname through changes, rotation and recreation. Put the flags before the paths in either order. Use `--` for leading dashes. For example:
