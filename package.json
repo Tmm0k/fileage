@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Show the elapsed time since a file's modification timestamp.",
   "repository": "github:Tmm0k/fileage",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "bin": {
     "fileage": "bin/fileage.js"
   },

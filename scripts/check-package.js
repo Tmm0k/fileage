@@ -67,7 +67,7 @@ async function main() {
   const [pack] = JSON.parse(npm(['pack', '--json', '--pack-destination', temp], root));
   const files = pack.files.map(file => file.path).sort();
   assert.deepEqual(files, [
-    'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
+    'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
     'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/wait.js', 'src/watch.js',
   ]);
 

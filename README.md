@@ -269,3 +269,7 @@ Watch mode keeps running through per-path errors. Invalid usage exits 1 with emp
 The filesystem modification timestamp (`mtime`) is a proxy for the last content edit. A command such as `touch` can update it without changing any bytes. A copy or restore operation can replace the contents while preserving an old timestamp. Fileage cannot verify whether or when the contents changed.
 
 See [Contributing](CONTRIBUTING.md) for tests and the branch workflow.
+
+## License
+
+[MIT](LICENSE).
