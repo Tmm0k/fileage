@@ -138,3 +138,13 @@ test('maps filesystem errors to stable codes', () => {
   const script = "require('node:fs').statSync = () => ({isFile: () => false, isDirectory: () => false}); require(process.argv[1]);";
   assert.equal(records(['device'], 1, ['-e', script])[0].error.code, 'NOT_REGULAR_FILE');
 });
+
+test('accepts paths expanded by a POSIX shell', { skip: process.platform === 'win32' }, () => {
+  fixture('glob-one.txt', 2);
+  fixture('glob-two words.txt', -3);
+  const result = spawnSync('sh', ['-c', 'exec "$@" --json -- glob-*.txt', 'sh',
+    process.execPath, '--require', clock, cli], { cwd: dir, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).map(record => record.path), ['glob-one.txt', 'glob-two words.txt']);
+});
