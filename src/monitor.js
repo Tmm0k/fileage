@@ -6,7 +6,9 @@ const readMetadata = require('./metadata');
 const observe = require('./observation');
 
 // Deliver transitions by operand index. Returning false pauses sampling until resume().
-module.exports = function monitor(paths, onRecord, { watch = fs.watch, pollMs = 1000 } = {}) {
+module.exports = function monitor(paths, onRecord, {
+  watch = fs.watch, pollMs = 1000, read = readMetadata, onReady,
+} = {}) {
   const states = paths.map((path, index) => ({ path, index, name: basename(path) }));
   const groups = new Map();
   for (const state of states) {
@@ -21,6 +23,8 @@ module.exports = function monitor(paths, onRecord, { watch = fs.watch, pollMs = 
   let immediate;
   let paused = false;
   let stopped = false;
+  let remaining = states.length;
+  let onComplete;
 
   function schedule() {
     if (!stopped && !paused && !immediate && pending.size) immediate = setImmediate(check);
@@ -30,9 +34,15 @@ module.exports = function monitor(paths, onRecord, { watch = fs.watch, pollMs = 
     immediate = null;
     const state = pending.values().next().value;
     pending.delete(state);
-    const metadata = readMetadata(state.path, { bigint: true });
+    const metadata = read(state.path, { bigint: true });
     const record = observe(state, metadata, Date.now());
     if (record) paused = onRecord(record, state.index) === false;
+    if (remaining && --remaining === 0) onReady?.();
+    if (onComplete && !pending.size) {
+      stop();
+      onComplete();
+      return;
+    }
     schedule();
   }
 
@@ -45,7 +55,7 @@ module.exports = function monitor(paths, onRecord, { watch = fs.watch, pollMs = 
     if (group.watcher) return;
     try {
       const watcher = watch(parent, (event, name) => {
-        if (stopped) return;
+        if (stopped || onComplete) return;
         for (const state of group.states) {
           if (name == null || name === state.name) pending.add(state);
         }
@@ -82,5 +92,17 @@ module.exports = function monitor(paths, onRecord, { watch = fs.watch, pollMs = 
     pending.clear();
     for (const group of groups.values()) group.watcher?.close();
   };
-  return { stop, resume };
+
+  // Freeze the queue at the deadline. Yield between final reads so signals
+  // can still cancel a large batch, even under continuous notifications.
+  function finish(done) {
+    if (stopped || onComplete) return;
+    onComplete = done;
+    clearInterval(timer);
+    pending.clear();
+    for (const state of states) pending.add(state);
+    schedule();
+  }
+
+  return { stop, resume, finish };
 };
