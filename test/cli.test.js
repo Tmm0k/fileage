@@ -181,3 +181,65 @@ test('active mode preserves operand spelling, duplicates and JSON error details'
   assert.equal(quiet.stderr, '');
   assert.equal(run(['--', '--active'], 0), 'less than a second ago');
 });
+
+test('active reports permission failures even under privileged accounts', () => {
+  const script = `
+    require('node:fs').statSync = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+    require(process.argv[1]);
+  `;
+  const result = invoke(['--duration', '50', '--active', 'secret'], 2, ['-e', script]);
+  assert.equal(result.stdout, 'secret: unknown (permission denied)\n');
+  assert.equal(result.stderr, '');
+});
+
+test('active follows symlinks and distinguishes dangling targets', t => {
+  const target = fixture('active-target', 30);
+  try {
+    fs.symlinkSync(target, join(dir, 'active-link'), 'file');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) return t.skip(error.message);
+    throw error;
+  }
+  const args = ['--active', '--duration', '50', '--json', 'active-link'];
+  assert.equal(JSON.parse(invoke(args, 1).stdout)[0].status, 'quiet');
+  fs.unlinkSync(target);
+  assert.equal(JSON.parse(invoke(args, 2).stdout)[0].error.code, 'DANGLING_SYMLINK');
+});
+
+test('default active window detects a temporary change through polling alone', () => {
+  const path = fixture('poll-only', 60);
+  const script = `
+    const fs = require('node:fs');
+    fs.watch = () => { throw new Error('watching unavailable'); };
+    const stat = fs.statSync;
+    let original;
+    let reads = 0;
+    process.on('exit', () => require('node:assert/strict').ok(reads >= 3));
+    fs.statSync = (path, options) => {
+      const stats = stat(path, options);
+      if (path === 'poll-only') {
+        reads++;
+        // Restore the original state after the first periodic observation.
+        if (reads === 1) {
+          original = stats;
+          fs.appendFileSync(path, '!');
+        }
+        if (reads === 2) {
+          fs.truncateSync(path, Number(original.size));
+          fs.utimesSync(path, original.atime, original.mtime);
+        }
+      }
+      return stats;
+    };
+    require(process.argv[1]);
+  `;
+  const initial = fs.statSync(path, { bigint: true });
+  const output = run(['--active', '--json', 'poll-only'], 0, ['-e', script]);
+  assert.deepEqual(JSON.parse(output), [{
+    path: 'poll-only', status: 'active', durationMs: 5000, intervalMs: 250,
+    firstChange: 'changed', error: null,
+  }]);
+  const final = fs.statSync(path, { bigint: true });
+  assert.equal(final.size, initial.size);
+  assert.equal(final.mtimeNs, initial.mtimeNs);
+});
