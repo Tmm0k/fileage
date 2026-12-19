@@ -149,3 +149,35 @@ test('accepts paths expanded by a POSIX shell', { skip: process.platform === 'wi
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).map(record => record.path), ['glob-one.txt', 'glob-two words.txt']);
 });
+
+test('validates active timing options, modes and operands before sampling', () => {
+  for (const args of [
+    [], [''], ['--'], ['--active', 'a'], ['--watch', 'a'], ['--duration'],
+    ['--duration', '49', 'a'], ['--interval', '-1', 'a'], ['--interval', '2.5', 'a'],
+    ['--duration', '2147483648', 'a'], ['--duration', '2s', 'a'],
+    ['--interval', '100', '--duration', '50', 'a'],
+    ['--interval', '100', '--interval', '100', 'a'], ['a', '--json'],
+  ]) {
+    assert.match(run(['--active', ...args], 2), /Usage:/);
+  }
+  assert.match(run(['--interval', '50', 'a'], 1), /Usage:/);
+  assert.match(run(['--watch', '--duration', '50', 'a'], 1), /Usage:/);
+});
+
+test('active mode preserves operand spelling, duplicates and JSON error details', () => {
+  const absolute = fixture('résumé log', 0);
+  fixture('--active', 0);
+  const paths = [absolute, '--active', 'absent', absolute, '.'];
+  const result = invoke(['--json', '--duration', '50', '--active', '--', ...paths], 2);
+  assert.equal(result.stderr, '');
+  const errors = [null, null, { code: 'NOT_FOUND', message: 'file not found' }, null,
+    { code: 'IS_DIRECTORY', message: 'is a directory' }];
+  assert.deepEqual(JSON.parse(result.stdout), paths.map((path, i) => ({
+    path, status: errors[i] ? 'unknown' : 'quiet', durationMs: 50, intervalMs: 50,
+    firstChange: null, error: errors[i],
+  })));
+  const quiet = invoke(['--active', '--duration', '50', '--', '--active'], 1);
+  assert.equal(quiet.stdout, '--active: no activity observed\n');
+  assert.equal(quiet.stderr, '');
+  assert.equal(run(['--', '--active'], 0), 'less than a second ago');
+});
