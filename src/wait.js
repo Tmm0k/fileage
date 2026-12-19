@@ -7,7 +7,7 @@ const nsPerMs = 1000000n;
 const exitCodes = { quiet: 0, timeout: 1, error: 2 };
 
 module.exports = function wait(paths, { quietMs, timeoutMs, intervalMs }, done, {
-  now = process.hrtime.bigint, clock = timers, read, watch,
+  now = process.hrtime.bigint, clock = timers, read, watch, onError,
 } = {}) {
   const start = now();
   const deadline = start + BigInt(timeoutMs) * nsPerMs;
@@ -82,7 +82,7 @@ module.exports = function wait(paths, { quietMs, timeoutMs, intervalMs }, done, 
     if (!verifying) schedule(time);
   }
 
-  const engine = monitor(paths, transition, { read, watch, pollMs: intervalMs });
+  const engine = monitor(paths, transition, { read, watch, onError, pollMs: intervalMs });
   schedule(now());
   return cancel;
 };
