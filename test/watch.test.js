@@ -264,30 +264,115 @@ test('active mode observes ongoing and intermittent writes, replacements and qui
   })));
 });
 
-for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
-  test(`active mode cancels without a partial report on ${signal}`, async t => {
-    const { dir, start, cleanup } = fixture(t);
-    const preload = join(dir, 'interrupt.cjs');
-    fs.writeFileSync(preload, `
-      const fs = require('node:fs');
-      const stat = fs.statSync;
-      fs.statSync = (path, options) => {
-        if (path === 'absent') {
-          fs.statSync = stat;
-          setImmediate(() => {
-            if (process.platform === 'win32') process.emit('${signal}');
-            else process.kill(process.pid, '${signal}');
-          });
-        }
-        return stat(path, options);
-      };
-    `);
-    const { child, closed } = start(['--require', preload, cli, '--active', '--json', 'absent']);
-    const timeout = setTimeout(() => child.kill('SIGKILL'), 12000);
-    cleanup.push(() => clearTimeout(timeout));
-    let output = '';
-    child.stdout.on('data', data => { output += data; });
-    assert.deepEqual(await closed, [code, null]);
-    assert.equal(output, '');
-  });
+for (const mode of ['--active', '--wait']) {
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    test(`${mode} cancels without a partial report on ${signal}`, async t => {
+      const { dir, start, cleanup } = fixture(t);
+      const preload = join(dir, 'interrupt.cjs');
+      fs.writeFileSync(preload, `
+        const fs = require('node:fs');
+        const stat = fs.statSync;
+        fs.statSync = (path, options) => {
+          if (path === 'absent') {
+            fs.statSync = stat;
+            setImmediate(() => {
+              if (process.platform === 'win32') process.emit('${signal}');
+              else process.kill(process.pid, '${signal}');
+            });
+          }
+          return stat(path, options);
+        };
+      `);
+      const { child, closed } = start(['--require', preload, cli, mode, '--json', 'absent']);
+      const timeout = setTimeout(() => child.kill('SIGKILL'), 12000);
+      cleanup.push(() => clearTimeout(timeout));
+      let output = '';
+      child.stdout.on('data', data => { output += data; });
+      assert.deepEqual(await closed, [code, null]);
+      assert.equal(output, '');
+    });
+  }
 }
+
+test('wait restarts after bursts and replacement while a missing parent appears', async t => {
+  const { dir, cleanup } = fixture(t);
+  const wait = require('../src/wait');
+  const readMetadata = require('../src/metadata');
+  const paths = ['bursts', 'replacement', 'late/file', 'quiet'].map(name => join(dir, name));
+  const [bursts, replacement, late, quiet] = paths;
+  for (const path of [bursts, replacement, quiet]) fs.writeFileSync(path, 'abc');
+  const staged = join(dir, 'staged');
+  fs.writeFileSync(staged, 'xyz');
+  // Match the original size and mtime so identity is the only replacement signal.
+  for (const path of [staged, replacement]) fs.utimesSync(path, 1000000000, 1000000000);
+
+  const steps = [
+    () => fs.appendFileSync(bursts, '!'),
+    () => fs.truncateSync(bursts, 1),
+    () => {
+      fs.writeFileSync(bursts, 'Z', { flag: 'r+' });
+      fs.utimesSync(bursts, 1000000000, 1000000000);
+    },
+    () => {
+      fs.mkdirSync(join(dir, 'late'));
+      fs.writeFileSync(late, 'now present');
+    },
+    () => fs.renameSync(staged, replacement),
+  ];
+  let lastWrite;
+  const result = await new Promise(resolve => {
+    const stop = wait(paths, { quietMs: 200, timeoutMs: 5000, intervalMs: 50 }, (report, code) => {
+      resolve({ report, code, end: process.hrtime.bigint() });
+    }, {
+      watch() { throw new Error('no native watches'); },
+      read(path, options) {
+        const metadata = readMetadata(path, options);
+        // The last operand marks the end of each real polling pass. Advance
+        // the writer only after the previous state has been sampled.
+        if (path === quiet && steps.length) {
+          const write = steps.shift();
+          write();
+          lastWrite = process.hrtime.bigint();
+        }
+        return metadata;
+      },
+    });
+    cleanup.push(stop);
+  });
+  assert.equal(steps.length, 0);
+  assert.equal(result.code, 0);
+  assert.ok(result.end - lastWrite >= 200000000n);
+  assert.ok(result.report.results.every(item => item.observedQuietMs >= 200));
+  assert.ok(result.report.results[1].observedQuietMs < result.report.results[2].observedQuietMs);
+});
+
+test('wait times out on a perpetual writer even when another file is quiet', async t => {
+  const { dir, start, cleanup } = fixture(t);
+  fs.writeFileSync(join(dir, 'busy'), 'start');
+  fs.writeFileSync(join(dir, 'quiet'), 'steady');
+  const preload = join(dir, 'writer.cjs');
+  fs.writeFileSync(preload, `
+    const fs = require('node:fs');
+    const stat = fs.statSync;
+    fs.statSync = (path, options) => {
+      const metadata = stat(path, options);
+      if (path === 'busy') {
+        fs.statSync = stat;
+        setInterval(() => fs.appendFileSync(path, '!'), 20).unref();
+      }
+      return metadata;
+    };
+  `);
+  const { child, closed } = start(['--require', preload, cli, '--wait', '--quiet', '300',
+    '--timeout', '1000', '--interval', '50', '--json', 'busy', 'quiet']);
+  const timeout = setTimeout(() => child.kill('SIGKILL'), 12000);
+  cleanup.push(() => clearTimeout(timeout));
+  let output = '';
+  child.stdout.setEncoding('utf8').on('data', data => { output += data; });
+  assert.deepEqual(await closed, [1, null]);
+  const report = JSON.parse(output);
+  assert.equal(report.status, 'timeout');
+  assert.ok(report.elapsedMs >= 1000);
+  assert.ok(report.results[1].observedQuietMs >= 300);
+  assert.ok(fs.statSync(join(dir, 'busy')).size > 5);
+});

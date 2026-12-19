@@ -297,3 +297,30 @@ test('wait distinguishes timeouts from terminal metadata errors', () => {
   assert.equal(failed.intervalMs, 250);
   assert.equal(failed.results[0].error.code, 'IS_DIRECTORY');
 });
+
+test('wait follows symlinks and never qualifies an absent target', t => {
+  const target = fixture('wait-target', 60);
+  try {
+    fs.symlinkSync(target, join(dir, 'wait-link'), 'file');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) return t.skip(error.message);
+    throw error;
+  }
+  const args = ['--wait', '--quiet', '50', '--timeout', '500', '--json', 'wait-link'];
+  assert.equal(JSON.parse(invoke(args, 0).stdout).status, 'quiet');
+  fs.unlinkSync(target);
+  const result = JSON.parse(invoke(args, 1).stdout);
+  assert.equal(result.status, 'timeout');
+  assert.equal(result.results[0].error.code, 'DANGLING_SYMLINK');
+  assert.equal(result.results[0].observedQuietMs, null);
+});
+
+test('wait fails on denied metadata access without waiting for timeout', () => {
+  const script = `
+    require('node:fs').statSync = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+    require(process.argv[1]);
+  `;
+  const result = invoke(['--wait', '--json', 'secret'], 2, ['-e', script]);
+  assert.equal(result.stderr, '');
+  assert.equal(JSON.parse(result.stdout).results[0].error.code, 'PERMISSION_DENIED');
+});

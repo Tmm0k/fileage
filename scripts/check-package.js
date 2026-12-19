@@ -102,6 +102,17 @@ async function main() {
     { path: 'missing.txt', status: 'unknown', ...settings,
       error: { code: 'NOT_FOUND', message: 'file not found' } },
   ]);
+  const wait = ['--wait', '--quiet', '100', '--interval', '50'];
+  assert.match(cli([...wait, 'sample.txt'], 0), /^sample\.txt: quiet for \d+ ms$/);
+  const quiet = JSON.parse(cli([...wait, '--json', 'second.txt', 'sample.txt'], 0));
+  assert.equal(quiet.status, 'quiet');
+  assert.deepEqual(quiet.results.map(item => item.path), ['second.txt', 'sample.txt']);
+  assert.ok(quiet.results.every(item => item.observedQuietMs >= 100 && item.error === null));
+  const timeout = JSON.parse(cli([...wait, '--timeout', '300', '--json', 'missing.txt'], 1));
+  assert.equal(timeout.status, 'timeout');
+  assert.equal(timeout.results[0].error.code, 'NOT_FOUND');
+  assert.equal(timeout.results[0].observedQuietMs, null);
+  assert.match(cli([...wait, '--timeout', '100', 'sample.txt'], 2, true), /Usage:/);
   await verifyWatch();
   console.log(`Verified ${pack.filename}: ${files.join(', ')}`);
 }
