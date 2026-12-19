@@ -70,7 +70,7 @@ async function main() {
     'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
     'src/age.js', 'src/cancellation.js', 'src/index.js',
     'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/options.js',
-    'src/wait.js', 'src/watch.js',
+    'src/wait.js', 'src/watch-files.js', 'src/watch.js',
   ].sort());
 
   fs.mkdirSync(project);

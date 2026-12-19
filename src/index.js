@@ -1,6 +1,7 @@
 'use strict';
 
 const { getFileAge } = require('./age');
+const watchFiles = require('./watch-files');
 const detect = require('./active');
 const wait = require('./wait');
 const { normalizePaths, normalizeOptions } = require('./options');
@@ -37,4 +38,4 @@ async function waitForQuiet(paths, options) {
   return run(wait, normalizePaths(paths), normalizeOptions('wait', options));
 }
 
-module.exports = { getFileAge, detectActivity, waitForQuiet };
+module.exports = { getFileAge, detectActivity, watchFiles, waitForQuiet };
