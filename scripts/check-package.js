@@ -94,9 +94,9 @@ async function main() {
   const files = pack.files.map(file => file.path).sort();
   assert.deepEqual(files, [
     'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
+    'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/wait.js', 'src/watch.js',
     'src/age.js', 'src/cancellation.js', 'src/index.js', 'src/index.mjs',
-    'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/options.js',
-    'src/wait.js', 'src/watch-files.js', 'src/watch.js',
+    'src/options.js', 'src/watch-files.js',
     'types/index.d.cts', 'types/index.d.mts',
   ].sort());
 
