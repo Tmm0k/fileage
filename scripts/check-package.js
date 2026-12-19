@@ -35,7 +35,7 @@ function cli(args, status, errorOutput = false) {
 try {
   const [pack] = JSON.parse(npm(['pack', '--json', '--pack-destination', temp], root));
   const files = pack.files.map(file => file.path).sort();
-  assert.deepEqual(files, ['README.md', 'bin/fileage.js', 'package.json', 'src/format-age.js']);
+  assert.deepEqual(files, ['README.md', 'bin/fileage.js', 'package.json', 'src/format-age.js', 'src/metadata.js']);
 
   fs.mkdirSync(project);
   fs.writeFileSync(join(project, 'package.json'), '{"private":true}');
