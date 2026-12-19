@@ -1,7 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { execFileSync, spawnSync } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
+const { once } = require('node:events');
+const { createInterface } = require('node:readline');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -32,10 +34,36 @@ function cli(args, status, errorOutput = false) {
   return (errorOutput ? result.stderr : result.stdout).trim();
 }
 
-try {
+async function verifyWatch() {
+  const installed = join(project, 'node_modules', 'fileage');
+  const entry = require(join(installed, 'package.json')).bin.fileage;
+  const child = spawn(process.execPath, [join(installed, entry), '--watch', '--json', 'sample.txt'], {
+    cwd: project, stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const closed = once(child, 'close');
+  const timeout = setTimeout(() => child.kill('SIGKILL'), 15000);
+  try {
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const first = JSON.parse((await lines.next()).value);
+    assert.equal(first.event, 'initial');
+    fs.appendFileSync(join(project, 'sample.txt'), '!');
+    const next = JSON.parse((await lines.next()).value);
+    assert.deepEqual([next.path, next.event, next.sizeDeltaBytes, next.eventCount],
+      ['sample.txt', 'changed', 1, 1]);
+    child.stdout.destroy();
+    fs.unlinkSync(join(project, 'sample.txt'));
+    assert.deepEqual(await closed, [0, null]);
+  } finally {
+    clearTimeout(timeout);
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+  }
+}
+
+async function main() {
   const [pack] = JSON.parse(npm(['pack', '--json', '--pack-destination', temp], root));
   const files = pack.files.map(file => file.path).sort();
-  assert.deepEqual(files, ['README.md', 'bin/fileage.js', 'package.json', 'src/format-age.js', 'src/metadata.js']);
+  assert.deepEqual(files, ['README.md', 'bin/fileage.js', 'package.json', 'src/format-age.js', 'src/metadata.js', 'src/observation.js', 'src/watch.js']);
 
   fs.mkdirSync(project);
   fs.writeFileSync(join(project, 'package.json'), '{"private":true}');
@@ -60,7 +88,11 @@ try {
     { path: 'missing.txt', status: 'error', error: { code: 'NOT_FOUND', message: 'file not found' } },
     { path: 'sample.txt', ...success },
   ]);
+  await verifyWatch();
   console.log(`Verified ${pack.filename}: ${files.join(', ')}`);
-} finally {
-  fs.rmSync(temp, { recursive: true, force: true });
 }
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+}).finally(() => fs.rmSync(temp, { recursive: true, force: true }));

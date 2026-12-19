@@ -45,7 +45,8 @@ test('help and package version', () => {
 });
 
 test('rejects invalid arguments', () => {
-  for (const args of [[], [''], ['--'], ['--unknown'], ['a', ''], ['a', '--unknown'], ['--help', 'a']]) {
+  for (const args of [[], [''], ['--'], ['--unknown'], ['a', ''], ['a', '--unknown'], ['--help', 'a'],
+    ['--watch'], ['--watch', '--watch', 'a'], ['--json', '--watch', '--']]) {
     assert.match(run(args, 1), /Usage:/);
   }
 });
