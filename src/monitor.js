@@ -25,6 +25,7 @@ module.exports = function monitor(paths, onRecord, {
   let stopped = false;
   let remaining = states.length;
   let onComplete;
+  let onVerified;
 
   function schedule() {
     if (!stopped && !paused && !immediate && pending.size) immediate = setImmediate(check);
@@ -37,7 +38,13 @@ module.exports = function monitor(paths, onRecord, {
     const metadata = read(state.path, { bigint: true });
     const record = observe(state, metadata, Date.now());
     if (record) paused = onRecord(record, state.index) === false;
+    if (stopped) return;
     if (remaining && --remaining === 0) onReady?.();
+    if (onVerified && !pending.size) {
+      const done = onVerified;
+      onVerified = null;
+      done();
+    }
     if (onComplete && !pending.size) {
       stop();
       onComplete();
@@ -78,6 +85,7 @@ module.exports = function monitor(paths, onRecord, {
 
   function reconcile() {
     for (const [parent, group] of groups) attach(parent, group);
+    if (onVerified) return;
     for (const state of states) pending.add(state);
     schedule();
   }
@@ -104,5 +112,14 @@ module.exports = function monitor(paths, onRecord, {
     schedule();
   }
 
-  return { stop, resume, finish };
+  // A verification pass replaces periodic scans until it drains. Native hints
+  // can still queue another read of a path already checked in this pass.
+  function verify(done) {
+    if (stopped || onComplete || onVerified) return;
+    onVerified = done;
+    for (const state of states) pending.add(state);
+    schedule();
+  }
+
+  return { stop, resume, finish, verify };
 };
