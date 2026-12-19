@@ -93,7 +93,7 @@ async function main() {
   const [pack] = JSON.parse(npm(['pack', '--json', '--pack-destination', temp], root));
   const files = pack.files.map(file => file.path).sort();
   assert.deepEqual(files, [
-    'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
+    'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
     'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/wait.js', 'src/watch.js',
     'src/age.js', 'src/cancellation.js', 'src/index.js', 'src/index.mjs',
     'src/options.js', 'src/watch-files.js',
@@ -103,6 +103,11 @@ async function main() {
   fs.mkdirSync(project);
   fs.writeFileSync(join(project, 'package.json'), '{"private":true}');
   npm(['install', '--no-audit', '--no-fund', join(temp, pack.filename)], project);
+
+  const installed = join(project, 'node_modules', 'fileage');
+  assert.equal(require(join(installed, 'package.json')).license, 'MIT');
+  assert.equal(require('../package-lock.json').packages[''].license, 'MIT');
+  assert.deepEqual(fs.readFileSync(join(installed, 'LICENSE')), fs.readFileSync(join(root, 'LICENSE')));
 
   verifyTypes();
   const now = Date.UTC(2024, 0, 2);
