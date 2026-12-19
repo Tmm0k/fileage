@@ -7,7 +7,7 @@ const observe = require('./observation');
 
 // Deliver transitions by operand index. Returning false pauses sampling until resume().
 module.exports = function monitor(paths, onRecord, {
-  watch = fs.watch, pollMs = 1000, read = readMetadata, onReady,
+  watch = fs.watch, pollMs = 1000, read = readMetadata, onReady, onError,
 } = {}) {
   const states = paths.map((path, index) => ({ path, index, name: basename(path) }));
   const groups = new Map();
@@ -33,6 +33,16 @@ module.exports = function monitor(paths, onRecord, {
 
   function check() {
     immediate = null;
+    try {
+      sample();
+    } catch (error) {
+      stop();
+      if (!onError) throw error;
+      onError(error);
+    }
+  }
+
+  function sample() {
     const state = pending.values().next().value;
     pending.delete(state);
     const metadata = read(state.path, { bigint: true });

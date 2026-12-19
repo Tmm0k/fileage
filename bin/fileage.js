@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
-const readMetadata = require('../src/metadata');
+const { query } = require('../src/age');
+const { normalizeOptions } = require('../src/options');
 const { version } = require('../package.json');
 const formatAge = require('../src/format-age');
 
@@ -25,12 +26,6 @@ Missing files wait for creation. Quiet cannot guarantee a completed or unlocked 
 Wait exit codes: 0 quiet, 1 timeout, 2 error, 130 SIGINT, 143 SIGTERM.
 Use -- before a path that starts with a dash.`;
 
-function query(path, now) {
-  const { stats, error } = readMetadata(path);
-  if (error) return { path, status: 'error', error };
-  return { path, status: 'ok', modifiedAt: stats.mtime.toISOString(), ageMs: now - stats.mtimeMs };
-}
-
 function report(paths, json) {
   const now = Date.now();
   const records = [];
@@ -50,20 +45,20 @@ function report(paths, json) {
 }
 
 function parse(args) {
-  const flags = new Map();
+  const flags = new Set();
+  const timing = {};
   let index = 0;
   while (index < args.length && args[index].startsWith('-') && args[index] !== '--') {
     const flag = args[index++];
     if (flags.has(flag)) return null;
     if (['--duration', '--interval', '--quiet', '--timeout'].includes(flag)) {
       const value = args[index++];
-      if (!/^[0-9]+$/.test(value) || Number(value) < 50 || Number(value) > 2147483647) return null;
-      flags.set(flag, Number(value));
-    } else if (['--watch', '--json', '--active', '--wait'].includes(flag)) {
-      flags.set(flag, true);
-    } else {
+      if (!/^[0-9]+$/.test(value)) return null;
+      timing[flag.slice(2) + 'Ms'] = Number(value);
+    } else if (!['--watch', '--json', '--active', '--wait'].includes(flag)) {
       return null;
     }
+    flags.add(flag);
   }
   const literal = args[index] === '--';
   const paths = args.slice(literal ? index + 1 : index);
@@ -73,17 +68,14 @@ function parse(args) {
   const watch = flags.has('--watch');
   const wait = flags.has('--wait');
   if ([active, watch, wait].filter(Boolean).length > 1) return null;
-  if (!active && flags.has('--duration')) return null;
-  if (!wait && (flags.has('--quiet') || flags.has('--timeout'))) return null;
-  if (!active && !wait && flags.has('--interval')) return null;
-
-  const durationMs = flags.get('--duration') ?? 5000;
-  const quietMs = flags.get('--quiet') ?? 2000;
-  const timeoutMs = flags.get('--timeout') ?? 30000;
-  const windowMs = wait ? quietMs : durationMs;
-  const intervalMs = flags.get('--interval') ?? Math.min(250, windowMs);
-  if (intervalMs > windowMs || quietMs >= timeoutMs) return null;
-  return { paths, active, watch, wait, json: flags.has('--json'), durationMs, quietMs, timeoutMs, intervalMs };
+  const options = { paths, active, watch, wait, json: flags.has('--json') };
+  if (!active && !wait) return Object.keys(timing).length ? null : options;
+  try {
+    return { ...options, ...normalizeOptions(wait ? 'wait' : 'active', timing) };
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof RangeError) return null;
+    throw error;
+  }
 }
 
 function activityLine({ path, status, error }) {

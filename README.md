@@ -2,6 +2,83 @@
 
 Show how long ago a file's modification timestamp was recorded. Requires Node.js 18 or later and has no runtime dependencies.
 
+## Node.js API
+
+Install the tarball as described [below](#try-it-from-a-checkout). The package runs locally and returns plain JavaScript data. It never prints results, changes exit codes, installs process signal handlers or contacts a service.
+
+Use named imports in ES modules or destructure `require('fileage')` in CommonJS. TypeScript declarations are included for both formats. With NodeNext resolution you can also use `import type { WatchEvent, WaitReport } from 'fileage'`.
+
+```js
+import { getFileAge, detectActivity, watchFiles, waitForQuiet } from 'fileage';
+
+const files = ['export.csv', 'manifest.json'];
+for (const result of getFileAge(files)) {
+  if (result.status === 'ok') console.log(result.path, result.ageMs);
+  else console.warn(result.path, result.error.code);
+}
+
+const activity = await detectActivity(files, { durationMs: 1000 });
+const changed = activity.filter(item => item.status === 'active');
+console.log(changed.map(item => item.path));
+```
+
+Each function accepts a path string or a nonempty array of strings. Paths are literal, including spaces and leading dashes. Arrays are copied at call time. Results and initial watch observations preserve input order and duplicates. Timestamps are UTC ISO strings. The returned objects use the same fields as the corresponding CLI JSON records.
+
+| Call | Return | Timing defaults in milliseconds |
+| --- | --- | --- |
+| `getFileAge(paths)` | Synchronous [AgeResult[]](#json-for-scripts-and-ai-agents), even for one path. Future timestamps give negative ages. | One reference time for the batch |
+| `detectActivity(paths, options?)` | Promise of [ActivityResult[]](#activity-json-and-exit-codes) with `active`, `quiet` or `unknown` per path | `durationMs: 5000`, `intervalMs: 250` |
+| `watchFiles(paths, options?)` | Async iterator of [WatchEvent](#streaming-json) objects | `intervalMs: 1000` |
+| `waitForQuiet(paths, options?)` | Promise of one [WaitReport](#wait-results-for-scripts-and-ai-agents) with ordered `results` | `quietMs: 2000`, `timeoutMs: 30000`, `intervalMs: 250` |
+
+For scripts and AI agents, branch on status and stable error codes. A missing file produces an age error, can leave activity unknown, and can recover during a watch or wait. Quiet requires all files to be available and quiet together. A timeout or filesystem error resolves to a report. Observed inactivity cannot guarantee that a writer finished or released a lock.
+
+```js
+const { waitForQuiet } = require('fileage');
+
+async function checkExport(signal) {
+  const report = await waitForQuiet(['export.csv', 'manifest.json'], {
+    quietMs: 1500, timeoutMs: 10000, intervalMs: 100, signal,
+  });
+  return {
+    status: report.status,
+    errors: report.results.filter(item => item.error)
+      .map(item => ({ path: item.path, code: item.error.code })),
+  };
+}
+```
+
+### Cancellation and cleanup
+
+Pass an optional `signal` to any asynchronous operation. Aborting rejects a pending operation or the pending or next watch read with an `AbortError` (`code: 'ABORT_ERR'`, `cause: signal.reason`). A pre-aborted signal prevents monitoring. Calls are independent unless you intentionally cancel several with the same signal.
+
+```js
+import { watchFiles } from 'fileage';
+
+const controller = new AbortController();
+const timer = setTimeout(() => controller.abort(), 10000);
+try {
+  for await (const event of watchFiles('export.csv', { signal: controller.signal })) {
+    console.log(event.event, event.sizeBytes);
+    if (event.event === 'changed') break;
+  }
+} catch (error) {
+  if (error.code !== 'ABORT_ERR') throw error;
+} finally {
+  clearTimeout(timer);
+}
+```
+
+Watching starts on the first `next()`. Use one pending read per iterator. A second concurrent read rejects with `TypeError`. Breaking or throwing out of a loop releases the watch. Manual readers should call `await iterator.return()` in a `finally` block, which also finishes any pending read. After cancellation the iterator reports the error once and then ends. A slow reader can leave one unread event buffered. Further hints coalesce, so intermediate changes can be missed. Counts track observations per operand, never write calls.
+
+### Validation and platforms
+
+Use a plain options object with only the keys listed for that function and optional `signal`. Timing values must be integers from 50 to 2147483647 ms. For activity and wait, the interval cannot exceed the duration or quiet period respectively. The default interval shrinks to fit shorter windows. The quiet period must be shorter than the timeout.
+
+Invalid paths (including empty strings or embedded null bytes), option names and types produce `TypeError`. Invalid numeric ranges produce `RangeError`. Age and watch validate synchronously. Activity and wait reject their Promises. Unexpected monitoring failures reject the operation or watch read.
+
+The library uses Node built-ins without native add-ons. Raspberry Pi OS ARM64 with Node.js 18+ is expected to work, but has not been verified on a Raspberry Pi. Filesystem precision and native notifications vary by platform.
+
 ## Try it from a checkout
 
 Run `node bin/fileage.js README.md` from the repository root. To try the installed command, run `npm pack` here, then install the resulting archive in a temporary npm project with `npm install /path/to/fileage-0.1.0.tgz`. Run `npx --no-install fileage --help` there.

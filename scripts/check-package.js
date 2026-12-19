@@ -34,6 +34,32 @@ function cli(args, status, errorOutput = false) {
   return (errorOutput ? result.stderr : result.stdout).trim();
 }
 
+function verifyTypes() {
+  const consumers = ['commonjs.cts', 'esm.mts'];
+  for (const name of consumers) {
+    fs.copyFileSync(join(__dirname, 'consumers', name), join(project, name));
+  }
+  execFileSync(process.execPath, [
+    require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--target', 'ES2022',
+    '--module', 'NodeNext', '--lib', 'ES2022', '--types', 'node',
+    '--typeRoots', join(root, 'node_modules', '@types'), ...consumers,
+  ], { cwd: project, stdio: 'inherit' });
+}
+
+function verifyLibrary() {
+  const name = 'runtime.cjs';
+  fs.copyFileSync(join(__dirname, 'consumers', name), join(project, name));
+  for (const format of ['cjs', 'esm']) {
+    const result = spawnSync(process.execPath, [name, format], {
+      cwd: project, encoding: 'utf8', timeout: 15000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, '');
+  }
+}
+
 async function verifyWatch() {
   const installed = join(project, 'node_modules', 'fileage');
   const entry = require(join(installed, 'package.json')).bin.fileage;
@@ -69,12 +95,21 @@ async function main() {
   assert.deepEqual(files, [
     'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
     'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/wait.js', 'src/watch.js',
-  ]);
+    'src/age.js', 'src/cancellation.js', 'src/index.js', 'src/index.mjs',
+    'src/options.js', 'src/watch-files.js',
+    'types/index.d.cts', 'types/index.d.mts',
+  ].sort());
 
   fs.mkdirSync(project);
   fs.writeFileSync(join(project, 'package.json'), '{"private":true}');
   npm(['install', '--no-audit', '--no-fund', join(temp, pack.filename)], project);
 
+  const installed = join(project, 'node_modules', 'fileage');
+  assert.equal(require(join(installed, 'package.json')).license, 'MIT');
+  assert.equal(require('../package-lock.json').packages[''].license, 'MIT');
+  assert.deepEqual(fs.readFileSync(join(installed, 'LICENSE')), fs.readFileSync(join(root, 'LICENSE')));
+
+  verifyTypes();
   const now = Date.UTC(2024, 0, 2);
   fs.writeFileSync(join(project, 'clock.cjs'), `Date.now = () => ${now};`);
   assert.match(cli(['--help'], 0), /Usage: fileage/);
@@ -113,6 +148,7 @@ async function main() {
   assert.equal(timeout.results[0].error.code, 'NOT_FOUND');
   assert.equal(timeout.results[0].observedQuietMs, null);
   assert.match(cli([...wait, '--timeout', '100', 'sample.txt'], 2, true), /Usage:/);
+  verifyLibrary();
   await verifyWatch();
   console.log(`Verified ${pack.filename}: ${files.join(', ')}`);
 }

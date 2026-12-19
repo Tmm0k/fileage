@@ -23,7 +23,7 @@ function exitCode(results) {
 }
 
 function detect(paths, { durationMs, intervalMs }, done, {
-  now = process.hrtime.bigint, clock = timers, read, watch,
+  now = process.hrtime.bigint, clock = timers, read, watch, onError,
 } = {}) {
   const results = paths.map(path => ({
     path, status: 'quiet', durationMs, intervalMs, firstChange: null, error: null,
@@ -42,7 +42,7 @@ function detect(paths, { durationMs, intervalMs }, done, {
   }
 
   const engine = monitor(paths, (record, index) => update(results[index], record), {
-    pollMs: intervalMs, read, watch,
+    pollMs: intervalMs, read, watch, onError,
     onReady() {
       deadline = now() + BigInt(durationMs) * 1000000n;
       checkDeadline();

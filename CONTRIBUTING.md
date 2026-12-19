@@ -20,9 +20,9 @@ Make small commits that each explain one change. Add tests for changed behavior 
 
 ## Local checks
 
-Use Node.js 18 or later and npm. Run `npm test` to execute the built-in Node.js tests. Symlink tests may skip when the host cannot create symbolic links.
+Use Node.js 18 or later and npm. Run `npm ci` for the development-only TypeScript compiler and Node declarations. Run `npm test` to execute the built-in Node.js tests. Symlink tests may skip when the host cannot create symbolic links.
 
-Run `npm run check:package` to build the tarball with `npm pack`, verify its file list and install it in a temporary project. The check invokes the installed CLI with `--help`, `--version`, single and multiple files with known modification times, a missing path and a mixed JSON batch. It checks quiet and mixed activity results with a short observation window, verifies wait reports for quiet and missing files and rejects invalid timing, then runs the installed watch command through an append and a closed output pipe. It checks output and exit codes and removes the temporary project and tarball afterward.
+Run `npm run check:package` to build the tarball with `npm pack`, verify its file list and install it in a temporary project. The check compiles strict CommonJS and ES module TypeScript consumers and runs both JavaScript formats against the installed API, checking for unwanted output, signal handlers and lingering handles. The check invokes the installed CLI with `--help`, `--version`, single and multiple files with known modification times, a missing path and a mixed JSON batch. It checks quiet and mixed activity results with a short observation window, verifies wait reports for quiet and missing files and rejects invalid timing, then runs the installed watch command through an append and a closed output pipe. It checks output and exit codes and removes the temporary project and tarball afterward.
 
 Push your topic branch with `git push -u origin HEAD`. Open a draft PR against `develop`, reference the issue, describe the behavior and list the checks you ran. Include any skipped tests or platform limitations.
 
