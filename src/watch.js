@@ -62,9 +62,14 @@ function monitor(paths, json, output, { watch = fs.watch, pollMs = 1000 } = {}) 
         schedule();
       });
       group.watcher = watcher;
-      watcher.on('error', () => watcher.close());
-      watcher.once('close', () => {
+      function detach() {
         if (group.watcher === watcher) group.watcher = null;
+      }
+      watcher.once('close', detach);
+      watcher.on('error', () => {
+        // A failed native handle can already be closed without a close event.
+        detach();
+        watcher.close();
       });
     } catch {
       // Missing parents and unavailable native watches are retried on each poll.

@@ -108,7 +108,7 @@ test('observes lifecycle changes by pathname, including duplicates and a late pa
   await both('changed', 5, 5);
 });
 
-test('pauses on backpressure, retries failed watchers and releases resources', async t => {
+test('pauses on backpressure, retries failed watchers and releases resources', { timeout: 12000 }, async t => {
   const { dir, cleanup } = fixture(t);
   const file = join(dir, 'a');
   fs.writeFileSync(file, 'A');
@@ -118,7 +118,8 @@ test('pauses on backpressure, retries failed watchers and releases resources', a
   const watchers = [];
   function watch(parent, callback) {
     const watcher = new EventEmitter();
-    watcher.close = () => { watcher.closed = true; watcher.emit('close'); };
+    // Exercise a native failure that closes the handle without a close event.
+    watcher.close = () => { watcher.closed = true; };
     watchers.push({ watcher, callback });
     return watcher;
   }
@@ -148,11 +149,18 @@ test('pauses on backpressure, retries failed watchers and releases resources', a
     }
     check();
   });
+  assert.equal(records.length, 2);
+  emitted = new Promise(resolve => { resume = resolve; });
+  output.emit('drain');
+  await emitted;
+  assert.equal(records[2].event, 'changed');
+  assert.equal(records[2].sizeDeltaBytes, 7);
+  assert.equal(records[2].eventCount, 1);
   stop();
   stop();
   assert.ok(watchers.every(({ watcher }) => watcher.closed));
   assert.equal(output.listenerCount('drain'), 0);
-  assert.equal(records.length, 2);
+  assert.equal(records.length, 3);
 });
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
