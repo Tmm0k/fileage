@@ -91,7 +91,7 @@ missing.log: unknown (file not found)
 
 The default duration is **5,000 ms**. Native directory notifications trigger metadata checks, with a periodic check every **250 ms** by default. When a watcher fails, periodic checks continue. Shorter intervals mean more metadata reads. To check files for ten seconds with a 500 ms interval, run `fileage --active --duration 10000 --interval 500 -- *.log`.
 
-- Supply flags once each, in any order before the paths. Use `--` before literal names such as `--active`. Timing flags require active mode. Choose one of `--active` and `--watch`.
+- Supply flags once each, in any order before the paths. Use `--` before literal names such as `--active`. Use `--duration` only with `--active`. Choose one of `--active`, `--wait` and `--watch`.
 - Supply decimal integers from 50 through 2147483647 milliseconds. An explicit interval must fit within the duration. The default interval shortens to fit shorter windows.
 - All operands share a monotonic timer that starts after initial metadata collection. Fileage checks every operand again at the deadline and prints one final report. Initial and final reads, slow filesystems and scheduler delays can extend runtime.
 
@@ -139,6 +139,79 @@ case "$status" in
      else
        echo "Activity check failed" >&2
      fi ;;
+  *) exit "$status" ;;
+esac
+```
+
+## Wait for files to become quiet
+
+`fileage --wait [--quiet <ms>] [--timeout <ms>] [--interval <ms>] [--json] [--] <path>...` waits until **all paths are available and quiet at the same time**. The command prints one final report. For example, this waits for three seconds of quiet across two files, with a one-minute limit.
+
+```console
+$ fileage --wait --quiet 3000 --timeout 60000 -- "project notes.txt" output.csv
+project notes.txt: quiet for 4205 ms
+output.csv: quiet for 3001 ms
+```
+
+| Option | Default | Meaning |
+| --- | ---: | --- |
+| `--quiet` | 2000 | Consecutive milliseconds without an observed change on every file. |
+| `--timeout` | 30000 | Total budget in milliseconds, including setup and verification. |
+| `--interval` | 250 | Periodic metadata check interval in milliseconds. |
+
+Use decimal integer values from 50 through 2147483647 with `interval <= quiet < timeout`. An omitted interval shortens to fit the quiet period. Supply each flag once before the paths. Use `--` for literal filenames starting with a dash. The quiet and timeout flags require wait mode. The interval flag works in both wait and active modes.
+
+### What resets the wait?
+
+Each file starts its own timer at its first successful metadata read, regardless of the file's age. Growth, truncation, a changed modification timestamp (including a same-size overwrite), or a detectable replacement starts a fresh quiet period for that path. Fileage continues checking files that reached the threshold while others are still changing.
+
+Missing files, deleted files and dangling symlinks lose their quiet history. Fileage waits for them to appear, including when the parent directory is missing. Once available, each must pass a full quiet period. Symlinks use target metadata. Permission denial, invalid paths, directories, other nonregular files, symlink loops and other metadata errors end the wait immediately.
+
+Directory notifications trigger reads. Unchanged metadata leaves the timer alone. Periodic checks continue if native watching fails. Once every file qualifies, fileage reads all operands again and processes queued notifications. A newly discovered change restarts the affected timer. The monotonic timeout keeps running throughout. Verification must finish strictly before the deadline. Slow metadata reads and scheduling delays can extend the time taken to return a report.
+
+**Quiet cannot guarantee a completed or unlocked file.** A producer can pause and resume. Coalesced notifications and limited timestamp or file identity precision can hide changes. Sequential reads cannot provide an atomic snapshot across paths.
+
+### Wait results for scripts and AI agents
+
+Use the aggregate `status` or exit code to decide whether to proceed. For example, `fileage --wait --json -- a.log b.log` can exit 1 with the following timeout report, formatted here for readability.
+
+```json
+{
+  "status": "timeout",
+  "quietMs": 2000,
+  "timeoutMs": 30000,
+  "intervalMs": 250,
+  "elapsedMs": 30003,
+  "results": [
+    {"path":"a.log","observedQuietMs":5200,"error":null},
+    {"path":"b.log","observedQuietMs":null,"error":{"code":"NOT_FOUND","message":"file not found"}}
+  ]
+}
+```
+
+For a completed wait, JSON stdout contains one newline-terminated object. Every key shown is required. `quietMs`, `timeoutMs` and `intervalMs` are the effective settings. `elapsedMs` is actual monotonic elapsed time rounded down to whole milliseconds. The `results` array preserves input order and duplicates, even for one path.
+
+- `path` is the original operand string.
+- `observedQuietMs` is the whole number of milliseconds since the most recent quiet period began, counted up to the decision or deadline, whichever came first. It is null for unavailable and unsampled paths.
+- `error` contains the current filesystem error with the same string `code` and `message` as age queries. It is null for successful reads and paths still unsampled at termination.
+
+| Exit | JSON status | Meaning |
+| --- | --- | --- |
+| 0 | `quiet` | All files passed verification together. |
+| 1 | `timeout` | The deadline arrived first, including when a path remained missing. |
+| 2 | `error` | A terminal filesystem error ended observation. |
+| 2 | No report | Invalid usage or a fatal failure. Diagnostics go to stderr. |
+| 130 / 143 | No report | Handled SIGINT / SIGTERM during observation. |
+
+Human mode writes quiet and timeout reports to stdout and terminal errors to stderr. In a POSIX shell, capture the exit code even when the wait times out:
+
+```sh
+status=0
+fileage --wait --quiet 3000 --timeout 60000 --json -- download.zip > wait.json || status=$?
+case "$status" in
+  0) echo "Quiet period satisfied" ;;
+  1) echo "Timed out. Inspect wait.json for unavailable paths." ;;
+  2) echo "Check failed. Inspect stderr and any error report." >&2 ;;
   *) exit "$status" ;;
 esac
 ```
