@@ -149,3 +149,97 @@ test('accepts paths expanded by a POSIX shell', { skip: process.platform === 'wi
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).map(record => record.path), ['glob-one.txt', 'glob-two words.txt']);
 });
+
+test('validates active timing options, modes and operands before sampling', () => {
+  for (const args of [
+    [], [''], ['--'], ['--active', 'a'], ['--watch', 'a'], ['--duration'],
+    ['--duration', '49', 'a'], ['--interval', '-1', 'a'], ['--interval', '2.5', 'a'],
+    ['--duration', '2147483648', 'a'], ['--duration', '2s', 'a'],
+    ['--interval', '100', '--duration', '50', 'a'],
+    ['--interval', '100', '--interval', '100', 'a'], ['a', '--json'],
+  ]) {
+    assert.match(run(['--active', ...args], 2), /Usage:/);
+  }
+  assert.match(run(['--interval', '50', 'a'], 1), /Usage:/);
+  assert.match(run(['--watch', '--duration', '50', 'a'], 1), /Usage:/);
+});
+
+test('active mode preserves operand spelling, duplicates and JSON error details', () => {
+  const absolute = fixture('résumé log', 0);
+  fixture('--active', 0);
+  const paths = [absolute, '--active', 'absent', absolute, '.'];
+  const result = invoke(['--json', '--duration', '50', '--active', '--', ...paths], 2);
+  assert.equal(result.stderr, '');
+  const errors = [null, null, { code: 'NOT_FOUND', message: 'file not found' }, null,
+    { code: 'IS_DIRECTORY', message: 'is a directory' }];
+  assert.deepEqual(JSON.parse(result.stdout), paths.map((path, i) => ({
+    path, status: errors[i] ? 'unknown' : 'quiet', durationMs: 50, intervalMs: 50,
+    firstChange: null, error: errors[i],
+  })));
+  const quiet = invoke(['--active', '--duration', '50', '--', '--active'], 1);
+  assert.equal(quiet.stdout, '--active: no activity observed\n');
+  assert.equal(quiet.stderr, '');
+  assert.equal(run(['--', '--active'], 0), 'less than a second ago');
+});
+
+test('active reports permission failures even under privileged accounts', () => {
+  const script = `
+    require('node:fs').statSync = () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+    require(process.argv[1]);
+  `;
+  const result = invoke(['--duration', '50', '--active', 'secret'], 2, ['-e', script]);
+  assert.equal(result.stdout, 'secret: unknown (permission denied)\n');
+  assert.equal(result.stderr, '');
+});
+
+test('active follows symlinks and distinguishes dangling targets', t => {
+  const target = fixture('active-target', 30);
+  try {
+    fs.symlinkSync(target, join(dir, 'active-link'), 'file');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) return t.skip(error.message);
+    throw error;
+  }
+  const args = ['--active', '--duration', '50', '--json', 'active-link'];
+  assert.equal(JSON.parse(invoke(args, 1).stdout)[0].status, 'quiet');
+  fs.unlinkSync(target);
+  assert.equal(JSON.parse(invoke(args, 2).stdout)[0].error.code, 'DANGLING_SYMLINK');
+});
+
+test('default active window detects a temporary change through polling alone', () => {
+  const path = fixture('poll-only', 60);
+  const script = `
+    const fs = require('node:fs');
+    fs.watch = () => { throw new Error('watching unavailable'); };
+    const stat = fs.statSync;
+    let original;
+    let reads = 0;
+    process.on('exit', () => require('node:assert/strict').ok(reads >= 3));
+    fs.statSync = (path, options) => {
+      const stats = stat(path, options);
+      if (path === 'poll-only') {
+        reads++;
+        // Restore the original state after the first periodic observation.
+        if (reads === 1) {
+          original = stats;
+          fs.appendFileSync(path, '!');
+        }
+        if (reads === 2) {
+          fs.truncateSync(path, Number(original.size));
+          fs.utimesSync(path, original.atime, original.mtime);
+        }
+      }
+      return stats;
+    };
+    require(process.argv[1]);
+  `;
+  const initial = fs.statSync(path, { bigint: true });
+  const output = run(['--active', '--json', 'poll-only'], 0, ['-e', script]);
+  assert.deepEqual(JSON.parse(output), [{
+    path: 'poll-only', status: 'active', durationMs: 5000, intervalMs: 250,
+    firstChange: 'changed', error: null,
+  }]);
+  const final = fs.statSync(path, { bigint: true });
+  assert.equal(final.size, initial.size);
+  assert.equal(final.mtimeNs, initial.mtimeNs);
+});

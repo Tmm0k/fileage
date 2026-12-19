@@ -22,7 +22,7 @@ function npm(args, cwd) {
 function cli(args, status, errorOutput = false) {
   // All arguments below are fixed single words. Exercise npm's native launcher.
   const options = {
-    cwd: project, encoding: 'utf8',
+    cwd: project, encoding: 'utf8', timeout: 15000,
     env: { ...process.env, NODE_OPTIONS: '--require=./clock.cjs' },
   };
   const result = process.platform === 'win32'
@@ -66,7 +66,10 @@ async function verifyWatch() {
 async function main() {
   const [pack] = JSON.parse(npm(['pack', '--json', '--pack-destination', temp], root));
   const files = pack.files.map(file => file.path).sort();
-  assert.deepEqual(files, ['README.md', 'bin/fileage.js', 'package.json', 'src/format-age.js', 'src/metadata.js', 'src/observation.js', 'src/watch.js']);
+  assert.deepEqual(files, [
+    'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
+    'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/watch.js',
+  ]);
 
   fs.mkdirSync(project);
   fs.writeFileSync(join(project, 'package.json'), '{"private":true}');
@@ -90,6 +93,14 @@ async function main() {
     { path: 'second.txt', ...success },
     { path: 'missing.txt', status: 'error', error: { code: 'NOT_FOUND', message: 'file not found' } },
     { path: 'sample.txt', ...success },
+  ]);
+  const active = ['--active', '--duration', '100', '--interval', '50'];
+  assert.equal(cli([...active, 'sample.txt'], 1), 'sample.txt: no activity observed');
+  const settings = { durationMs: 100, intervalMs: 50, firstChange: null };
+  assert.deepEqual(JSON.parse(cli([...active, '--json', 'sample.txt', 'missing.txt'], 2)), [
+    { path: 'sample.txt', status: 'quiet', ...settings, error: null },
+    { path: 'missing.txt', status: 'unknown', ...settings,
+      error: { code: 'NOT_FOUND', message: 'file not found' } },
   ]);
   await verifyWatch();
   console.log(`Verified ${pack.filename}: ${files.join(', ')}`);
