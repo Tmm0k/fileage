@@ -12,12 +12,21 @@ const cli = require.resolve('../bin/fileage');
 const dir = fs.mkdtempSync(join(tmpdir(), 'fileage-'));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-function run(args, status, options = []) {
-  const result = spawnSync(process.execPath, [...options, cli, ...args], {
+const now = Date.UTC(2024, 0, 2);
+const clock = join(dir, 'clock.cjs');
+fs.writeFileSync(clock, `Date.now = () => ${now};`);
+
+function invoke(args, status, options = []) {
+  const result = spawnSync(process.execPath, ['--require', clock, ...options, cli, ...args], {
     cwd: dir, encoding: 'utf8',
   });
   assert.ifError(result.error);
   assert.equal(result.status, status, result.stderr);
+  return result;
+}
+
+function run(args, status, options) {
+  const result = invoke(args, status, options);
   assert.equal(status ? result.stdout : result.stderr, '');
   return (status ? result.stderr : result.stdout).trim();
 }
@@ -25,7 +34,7 @@ function run(args, status, options = []) {
 function fixture(name, ageMinutes) {
   const path = join(dir, name);
   fs.writeFileSync(path, 'example');
-  const time = new Date(Date.now() - ageMinutes * 60000);
+  const time = new Date(now - ageMinutes * 60000);
   fs.utimesSync(path, time, time);
   return path;
 }
@@ -36,7 +45,7 @@ test('help and package version', () => {
 });
 
 test('rejects invalid arguments', () => {
-  for (const args of [[], [''], ['--'], ['--unknown'], ['a', 'b'], ['--help', 'a']]) {
+  for (const args of [[], [''], ['--'], ['--unknown'], ['a', ''], ['a', '--unknown'], ['--help', 'a']]) {
     assert.match(run(args, 1), /Usage:/);
   }
 });
@@ -64,7 +73,9 @@ test('follows file symlinks and reports dangling targets', t => {
     throw error;
   }
   assert.equal(run(['link'], 0), '1 hour ago');
+  assert.deepEqual(records(['link'], 0)[0], { ...records([target], 0)[0], path: 'link' });
   fs.unlinkSync(target);
+  assert.equal(records(['link'], 1)[0].error.code, 'DANGLING_SYMLINK');
   assert.match(run(['link'], 1), /symlink target not found/);
 });
 
@@ -76,4 +87,64 @@ test('reports denied metadata access even under privileged accounts', () => {
     `;
     assert.equal(run(['secret'], 1, ['-e', script]), 'fileage: secret: permission denied');
   }
+});
+
+test('reports both missing operands', () => {
+  assert.equal(run(['a', 'b'], 1), 'fileage: a: file not found\nfileage: b: file not found');
+});
+
+test('continues past errors and preserves operand spelling and order', () => {
+  const absolute = fixture('résumé notes.txt', 150);
+  fixture('-draft', -90);
+  const result = invoke(['--', './résumé notes.txt', 'missing', '-draft', absolute, '-draft'], 1);
+  assert.equal(result.stderr, 'fileage: missing: file not found\n');
+  assert.equal(result.stdout,
+    `./résumé notes.txt: 2 hours ago\n-draft: in 1 hour\n${absolute}: 2 hours ago\n-draft: in 1 hour\n`);
+});
+
+function records(args, status, options) {
+  const result = invoke(['--json', ...args], status, options);
+  assert.equal(result.stderr, '');
+  assert.ok(result.stdout.endsWith('\n'));
+  return JSON.parse(result.stdout);
+}
+
+test('returns ordered JSON records with exact timestamps and signed ages', () => {
+  const absolute = fixture('大会 notes.txt', 90);
+  fixture('--json', -2);
+  const past = { path: absolute, status: 'ok', modifiedAt: '2024-01-01T22:30:00.000Z', ageMs: 5400000 };
+  const future = { path: '--json', status: 'ok', modifiedAt: '2024-01-02T00:02:00.000Z', ageMs: -120000 };
+  assert.deepEqual(records([absolute], 0), [past]);
+  assert.deepEqual(records(['--', absolute, './absent', '--json', '.', absolute], 1), [
+    past, { path: './absent', status: 'error', error: { code: 'NOT_FOUND', message: 'file not found' } },
+    future, { path: '.', status: 'error', error: { code: 'IS_DIRECTORY', message: 'is a directory' } }, past,
+  ]);
+});
+
+test('validates the entire JSON invocation before writing results', () => {
+  for (const args of [[], ['--'], ['a', ''], ['a', '--bad'], ['--json', 'a'], ['--help'], ['--version']]) {
+    assert.match(run(['--json', ...args], 1), /Usage:/);
+  }
+});
+
+test('maps filesystem errors to stable codes', () => {
+  for (const [native, expected] of Object.entries({
+    EACCES: 'PERMISSION_DENIED', EPERM: 'PERMISSION_DENIED', ELOOP: 'SYMLINK_LOOP',
+    ENOTDIR: 'INVALID_PATH', ENAMETOOLONG: 'INVALID_PATH', EINVAL: 'INVALID_PATH', EIO: 'IO_ERROR',
+  })) {
+    const script = `require('node:fs').statSync = () => { throw Object.assign(new Error('failed'), {code: '${native}'}) }; require(process.argv[1]);`;
+    assert.equal(records(['file'], 1, ['-e', script])[0].error.code, expected);
+  }
+  const script = "require('node:fs').statSync = () => ({isFile: () => false, isDirectory: () => false}); require(process.argv[1]);";
+  assert.equal(records(['device'], 1, ['-e', script])[0].error.code, 'NOT_REGULAR_FILE');
+});
+
+test('accepts paths expanded by a POSIX shell', { skip: process.platform === 'win32' }, () => {
+  fixture('glob-one.txt', 2);
+  fixture('glob-two words.txt', -3);
+  const result = spawnSync('sh', ['-c', 'exec "$@" --json -- glob-*.txt', 'sh',
+    process.execPath, '--require', clock, cli], { cwd: dir, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).map(record => record.path), ['glob-one.txt', 'glob-two words.txt']);
 });

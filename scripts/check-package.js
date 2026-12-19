@@ -17,16 +17,19 @@ function npm(args, cwd) {
   });
 }
 
-function cli(arg, status) {
+function cli(args, status, errorOutput = false) {
   // All arguments below are fixed single words. Exercise npm's native launcher.
+  const options = {
+    cwd: project, encoding: 'utf8',
+    env: { ...process.env, NODE_OPTIONS: '--require=./clock.cjs' },
+  };
   const result = process.platform === 'win32'
-    ? spawnSync('cmd.exe', ['/d', '/c', 'node_modules\\.bin\\fileage.cmd', arg],
-      { cwd: project, encoding: 'utf8' })
-    : spawnSync('./node_modules/.bin/fileage', [arg], { cwd: project, encoding: 'utf8' });
+    ? spawnSync('cmd.exe', ['/d', '/c', 'node_modules\\.bin\\fileage.cmd', ...args], options)
+    : spawnSync('./node_modules/.bin/fileage', args, options);
   assert.ifError(result.error);
   assert.equal(result.status, status, result.stderr);
-  assert.equal(status ? result.stdout : result.stderr, '');
-  return (status ? result.stderr : result.stdout).trim();
+  assert.equal(errorOutput ? result.stdout : result.stderr, '');
+  return (errorOutput ? result.stderr : result.stdout).trim();
 }
 
 try {
@@ -38,14 +41,25 @@ try {
   fs.writeFileSync(join(project, 'package.json'), '{"private":true}');
   npm(['install', '--no-audit', '--no-fund', join(temp, pack.filename)], project);
 
-  assert.match(cli('--help', 0), /Usage: fileage/);
-  assert.equal(cli('--version', 0), version);
+  const now = Date.UTC(2024, 0, 2);
+  fs.writeFileSync(join(project, 'clock.cjs'), `Date.now = () => ${now};`);
+  assert.match(cli(['--help'], 0), /Usage: fileage/);
+  assert.equal(cli(['--version'], 0), version);
   const fixture = join(project, 'sample.txt');
   fs.writeFileSync(fixture, 'example');
-  const modified = new Date(Date.now() - 90 * 60000);
+  const modified = new Date(now - 90 * 60000);
   fs.utimesSync(fixture, modified, modified);
-  assert.equal(cli('sample.txt', 0), '1 hour ago');
-  assert.equal(cli('missing.txt', 1), 'fileage: missing.txt: file not found');
+  assert.equal(cli(['sample.txt'], 0), '1 hour ago');
+  assert.equal(cli(['missing.txt'], 1, true), 'fileage: missing.txt: file not found');
+  fs.copyFileSync(fixture, join(project, 'second.txt'));
+  fs.utimesSync(join(project, 'second.txt'), modified, modified);
+  assert.equal(cli(['second.txt', 'sample.txt'], 0), 'second.txt: 1 hour ago\nsample.txt: 1 hour ago');
+  const success = { status: 'ok', modifiedAt: modified.toISOString(), ageMs: 5400000 };
+  assert.deepEqual(JSON.parse(cli(['--json', 'second.txt', 'missing.txt', 'sample.txt'], 1)), [
+    { path: 'second.txt', ...success },
+    { path: 'missing.txt', status: 'error', error: { code: 'NOT_FOUND', message: 'file not found' } },
+    { path: 'sample.txt', ...success },
+  ]);
   console.log(`Verified ${pack.filename}: ${files.join(', ')}`);
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });
