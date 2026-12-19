@@ -6,11 +6,12 @@ const { version } = require('../package.json');
 const formatAge = require('../src/format-age');
 
 const usage = `Usage: fileage [--json] [--] <path>...
+       fileage --watch [--json] [--] <path>...
        fileage --help
        fileage --version
 
 Show the age of each file's modification timestamp.
-Use --json for an ordered array of results.
+Use --json for an ordered array of results, or NDJSON events with --watch.
 Use -- before a path that starts with a dash.`;
 
 function query(path, now) {
@@ -43,13 +44,20 @@ if (args.length === 1 && args[0] === '--help') {
 } else if (args.length === 1 && args[0] === '--version') {
   console.log(version);
 } else {
-  const json = args[0] === '--json';
-  const operands = json ? args.slice(1) : args;
+  const flags = new Set();
+  let index = 0;
+  while (['--json', '--watch'].includes(args[index]) && !flags.has(args[index])) {
+    flags.add(args[index++]);
+  }
+  const json = flags.has('--json');
+  const operands = args.slice(index);
   const literal = operands[0] === '--';
   const paths = literal ? operands.slice(1) : operands;
   if (!paths.length || paths.some(path => !path || (!literal && path.startsWith('-')))) {
     console.error(usage);
     process.exitCode = 1;
+  } else if (flags.has('--watch')) {
+    require('../src/watch').runWatch(paths, json);
   } else {
     report(paths, json);
   }
