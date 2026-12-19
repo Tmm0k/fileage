@@ -37,6 +37,6 @@ module.exports = function observe(state, metadata, now) {
     sizeBytes: current ? Number(current.size) : null,
     previousSizeBytes: previous ? Number(previous.size) : null,
     sizeDeltaBytes: current && previous ? Number(current.size - previous.size) : null,
-    eventCount: state.eventCount, error: metadata.error || null,
+    eventCount: state.eventCount, error: metadata.error ? { ...metadata.error } : null,
   };
 };

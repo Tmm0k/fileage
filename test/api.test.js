@@ -170,3 +170,14 @@ test('a throwing consumer cleans up and leaves a shared wait running', async () 
   assert.equal((await completion).status, 'quiet');
   assert.equal(getEventListeners(signal, 'abort').length, 0);
 });
+
+test('editing a returned error cannot change later watch transitions', { timeout: 5000 }, async t => {
+  const path = join(dir, 'appears');
+  const events = watchFiles(path, { intervalMs: 50 });
+  t.after(() => events.return());
+  const { value } = await events.next();
+  assert.equal(value.event, 'missing');
+  value.error.code = 'IO_ERROR';
+  fs.writeFileSync(path, 'ready');
+  assert.equal((await events.next()).value.event, 'created');
+});
