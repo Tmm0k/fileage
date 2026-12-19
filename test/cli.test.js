@@ -243,3 +243,57 @@ test('default active window detects a temporary change through polling alone', (
   assert.equal(final.size, initial.size);
   assert.equal(final.mtimeNs, initial.mtimeNs);
 });
+
+test('wait rejects invalid timing, mode combinations and missing operands', () => {
+  for (const args of [
+    [], [''], ['--'], ['--active', 'a'], ['--watch', 'a'], ['--wait', 'a'],
+    ['--quiet', '49', 'a'], ['--quiet', '50.5', 'a'], ['--timeout', '2147483648', 'a'],
+    ['--timeout', '2000', 'a'], ['--duration', '100', 'a'], ['--quiet', '50', '--interval', '51', 'a'],
+    ['--quiet', '50', '--quiet', '100', 'a'], ['--json', '--timeout'],
+  ]) {
+    assert.match(run(['--wait', ...args], 2), /Usage:/);
+  }
+  assert.match(run(['--quiet', '100', 'a'], 1), /Usage:/);
+  assert.match(run(['--active', '--timeout', '100', 'a'], 2), /Usage:/);
+  assert.match(run(['--watch', '--timeout', '100', 'a'], 1), /Usage:/);
+});
+
+test('wait keeps original operands and reports verified durations in one JSON object', () => {
+  fixture('--wait', 120);
+  const absolute = fixture('quiet 日本.txt', 10);
+  const paths = ['--wait', './quiet 日本.txt', absolute, '--wait'];
+  const result = invoke(['--json', '--quiet', '50', '--wait', '--', ...paths], 0);
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout.split('\n').length, 2);
+  const report = JSON.parse(result.stdout);
+  assert.ok(Number.isInteger(report.elapsedMs) && report.elapsedMs >= 50);
+  assert.deepEqual(report, {
+    status: 'quiet', quietMs: 50, timeoutMs: 30000, intervalMs: 50, elapsedMs: report.elapsedMs,
+    results: paths.map((path, index) => {
+      const { observedQuietMs } = report.results[index];
+      assert.ok(Number.isInteger(observedQuietMs) && observedQuietMs >= 50 && observedQuietMs <= report.elapsedMs);
+      return { path, observedQuietMs, error: null };
+    }),
+  });
+  assert.equal(run(['--', '--wait'], 0), '2 hours ago');
+});
+
+test('wait distinguishes timeouts from terminal metadata errors', () => {
+  const args = ['--wait', '--quiet', '50', '--timeout', '150'];
+  const result = invoke([...args, '--json', 'missing'], 1);
+  assert.equal(result.stderr, '');
+  const report = JSON.parse(result.stdout);
+  assert.ok(report.elapsedMs >= 150);
+  assert.deepEqual(report, {
+    status: 'timeout', quietMs: 50, timeoutMs: 150, intervalMs: 50, elapsedMs: report.elapsedMs,
+    results: [{ path: 'missing', observedQuietMs: null, error: { code: 'NOT_FOUND', message: 'file not found' } }],
+  });
+  assert.equal(run(['--wait', '.'], 2), 'fileage: .: is a directory');
+  const error = invoke(['--wait', '--json', '.'], 2);
+  assert.equal(error.stderr, '');
+  const failed = JSON.parse(error.stdout);
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.quietMs, 2000);
+  assert.equal(failed.intervalMs, 250);
+  assert.equal(failed.results[0].error.code, 'IS_DIRECTORY');
+});
