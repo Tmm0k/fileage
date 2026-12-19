@@ -5,7 +5,7 @@ const { statSync, lstatSync } = require('node:fs');
 const { version } = require('../package.json');
 const formatAge = require('../src/format-age');
 
-const usage = `Usage: fileage [--] <path>
+const usage = `Usage: fileage [--] <path>...
        fileage --help
        fileage --version
 
@@ -35,12 +35,13 @@ function describeError(error, path) {
   }
 }
 
-function reportAge(path) {
+function reportAge(path, now, multiple) {
   try {
     const stats = statSync(path);
     if (stats.isDirectory()) throw new Error('is a directory');
     if (!stats.isFile()) throw new Error('not a regular file');
-    console.log(formatAge(Date.now() - stats.mtimeMs));
+    const age = formatAge(now - stats.mtimeMs);
+    console.log(multiple ? `${path}: ${age}` : age);
   } catch (error) {
     console.error(`fileage: ${path}: ${describeError(error, path)}`);
     process.exitCode = 1;
@@ -52,11 +53,13 @@ if (args.length === 1 && args[0] === '--help') {
   console.log(usage);
 } else if (args.length === 1 && args[0] === '--version') {
   console.log(version);
-} else if (args.length === 2 && args[0] === '--' && args[1]) {
-  reportAge(args[1]);
-} else if (args.length === 1 && args[0] && !args[0].startsWith('-')) {
-  reportAge(args[0]);
 } else {
-  console.error(usage);
-  process.exitCode = 1;
+  const paths = args[0] === '--' ? args.slice(1) : args;
+  if (!paths.length || paths.some(path => !path || (args[0] !== '--' && path.startsWith('-')))) {
+    console.error(usage);
+    process.exitCode = 1;
+  } else {
+    const now = Date.now();
+    for (const path of paths) reportAge(path, now, paths.length > 1);
+  }
 }

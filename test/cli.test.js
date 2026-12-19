@@ -12,12 +12,21 @@ const cli = require.resolve('../bin/fileage');
 const dir = fs.mkdtempSync(join(tmpdir(), 'fileage-'));
 test.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-function run(args, status, options = []) {
-  const result = spawnSync(process.execPath, [...options, cli, ...args], {
+const now = Date.UTC(2024, 0, 2);
+const clock = join(dir, 'clock.cjs');
+fs.writeFileSync(clock, `Date.now = () => ${now};`);
+
+function invoke(args, status, options = []) {
+  const result = spawnSync(process.execPath, ['--require', clock, ...options, cli, ...args], {
     cwd: dir, encoding: 'utf8',
   });
   assert.ifError(result.error);
   assert.equal(result.status, status, result.stderr);
+  return result;
+}
+
+function run(args, status, options) {
+  const result = invoke(args, status, options);
   assert.equal(status ? result.stdout : result.stderr, '');
   return (status ? result.stderr : result.stdout).trim();
 }
@@ -25,7 +34,7 @@ function run(args, status, options = []) {
 function fixture(name, ageMinutes) {
   const path = join(dir, name);
   fs.writeFileSync(path, 'example');
-  const time = new Date(Date.now() - ageMinutes * 60000);
+  const time = new Date(now - ageMinutes * 60000);
   fs.utimesSync(path, time, time);
   return path;
 }
@@ -36,7 +45,7 @@ test('help and package version', () => {
 });
 
 test('rejects invalid arguments', () => {
-  for (const args of [[], [''], ['--'], ['--unknown'], ['a', 'b'], ['--help', 'a']]) {
+  for (const args of [[], [''], ['--'], ['--unknown'], ['a', ''], ['a', '--unknown'], ['--help', 'a']]) {
     assert.match(run(args, 1), /Usage:/);
   }
 });
@@ -76,4 +85,17 @@ test('reports denied metadata access even under privileged accounts', () => {
     `;
     assert.equal(run(['secret'], 1, ['-e', script]), 'fileage: secret: permission denied');
   }
+});
+
+test('reports both missing operands', () => {
+  assert.equal(run(['a', 'b'], 1), 'fileage: a: file not found\nfileage: b: file not found');
+});
+
+test('continues past errors and preserves operand spelling and order', () => {
+  const absolute = fixture('résumé notes.txt', 150);
+  fixture('-draft', -90);
+  const result = invoke(['--', './résumé notes.txt', 'missing', '-draft', absolute, '-draft'], 1);
+  assert.equal(result.stderr, 'fileage: missing: file not found\n');
+  assert.equal(result.stdout,
+    `./résumé notes.txt: 2 hours ago\n-draft: in 1 hour\n${absolute}: 2 hours ago\n-draft: in 1 hour\n`);
 });
