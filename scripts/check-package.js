@@ -68,8 +68,9 @@ async function main() {
   const files = pack.files.map(file => file.path).sort();
   assert.deepEqual(files, [
     'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
-    'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/wait.js', 'src/watch.js',
-  ]);
+    'src/age.js', 'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/options.js',
+    'src/wait.js', 'src/watch.js',
+  ].sort());
 
   fs.mkdirSync(project);
   fs.writeFileSync(join(project, 'package.json'), '{"private":true}');
