@@ -34,6 +34,18 @@ function cli(args, status, errorOutput = false) {
   return (errorOutput ? result.stderr : result.stdout).trim();
 }
 
+function verifyTypes() {
+  const consumers = ['commonjs.cts', 'esm.mts'];
+  for (const name of consumers) {
+    fs.copyFileSync(join(__dirname, 'consumers', name), join(project, name));
+  }
+  execFileSync(process.execPath, [
+    require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--target', 'ES2022',
+    '--module', 'NodeNext', '--lib', 'ES2022', '--types', 'node',
+    '--typeRoots', join(root, 'node_modules', '@types'), ...consumers,
+  ], { cwd: project, stdio: 'inherit' });
+}
+
 async function verifyWatch() {
   const installed = join(project, 'node_modules', 'fileage');
   const entry = require(join(installed, 'package.json')).bin.fileage;
@@ -68,15 +80,17 @@ async function main() {
   const files = pack.files.map(file => file.path).sort();
   assert.deepEqual(files, [
     'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
-    'src/age.js', 'src/cancellation.js', 'src/index.js',
+    'src/age.js', 'src/cancellation.js', 'src/index.js', 'src/index.mjs',
     'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/options.js',
     'src/wait.js', 'src/watch-files.js', 'src/watch.js',
+    'types/index.d.cts', 'types/index.d.mts',
   ].sort());
 
   fs.mkdirSync(project);
   fs.writeFileSync(join(project, 'package.json'), '{"private":true}');
   npm(['install', '--no-audit', '--no-fund', join(temp, pack.filename)], project);
 
+  verifyTypes();
   const now = Date.UTC(2024, 0, 2);
   fs.writeFileSync(join(project, 'clock.cjs'), `Date.now = () => ${now};`);
   assert.match(cli(['--help'], 0), /Usage: fileage/);

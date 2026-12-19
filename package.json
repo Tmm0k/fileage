@@ -7,12 +7,31 @@
   "bin": {
     "fileage": "bin/fileage.js"
   },
-  "files": ["bin", "src"],
+  "main": "./src/index.js",
+  "types": "./types/index.d.cts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./types/index.d.mts",
+        "default": "./src/index.mjs"
+      },
+      "require": {
+        "types": "./types/index.d.cts",
+        "default": "./src/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["bin", "src", "types"],
   "scripts": {
     "test": "node --test",
     "check:package": "node scripts/check-package.js"
   },
   "engines": {
     "node": ">=18"
+  },
+  "devDependencies": {
+    "@types/node": "18.19.130",
+    "typescript": "5.9.3"
   }
 }
