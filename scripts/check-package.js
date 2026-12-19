@@ -50,12 +50,15 @@ async function verifyWatch() {
     const next = JSON.parse((await lines.next()).value);
     assert.deepEqual([next.path, next.event, next.sizeDeltaBytes, next.eventCount],
       ['sample.txt', 'changed', 1, 1]);
+    const disconnected = once(child.stdout, 'close');
     child.stdout.destroy();
+    await disconnected;
     fs.unlinkSync(join(project, 'sample.txt'));
     assert.deepEqual(await closed, [0, null]);
   } finally {
     clearTimeout(timeout);
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    child.stdout.destroy();
     await closed;
   }
 }

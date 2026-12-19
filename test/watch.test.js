@@ -11,20 +11,32 @@ const { createInterface } = require('node:readline');
 const { monitor } = require('../src/watch');
 
 const cli = require.resolve('../bin/fileage');
-function directory(t) {
+function fixture(t) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'fileage-watch-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  const cleanup = [];
+  // One hook owns teardown. Windows keeps the working directory locked until
+  // the child exits, and a failed removal must never prevent child cleanup.
+  t.after(async () => {
+    for (const release of cleanup.reverse()) await release();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function start(args, stdio = ['ignore', 'pipe', 'inherit']) {
+    const child = spawn(process.execPath, args, { cwd: dir, stdio });
+    const closed = once(child, 'close');
+    cleanup.push(async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      child.stdout.destroy();
+      await closed;
+    });
+    return { child, closed };
+  }
+  return { dir, start, cleanup };
 }
 
-function launch(t, cwd, args) {
-  const child = spawn(process.execPath, [cli, ...args], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
-  const closed = once(child, 'close');
+function launch(start, args) {
+  const { child, closed } = start([cli, ...args]);
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    await closed;
-  });
   async function line() {
     let timeout;
     try {
@@ -39,11 +51,11 @@ function launch(t, cwd, args) {
 }
 
 test('observes lifecycle changes by pathname, including duplicates and a late parent', async t => {
-  const dir = directory(t);
+  const { dir, start } = fixture(t);
   const file = join(dir, '-日志');
   fs.writeFileSync(file, 'abc');
   const late = join('later', 'log');
-  const { record } = launch(t, dir, ['--json', '--watch', '--', '-日志', late, '-日志']);
+  const { record } = launch(start, ['--json', '--watch', '--', '-日志', late, '-日志']);
   for (const [path, event] of [['-日志', 'initial'], [late, 'missing'], ['-日志', 'initial']]) {
     const initial = await record();
     assert.deepEqual([initial.path, initial.event, initial.eventCount], [path, event, 0]);
@@ -55,9 +67,12 @@ test('observes lifecycle changes by pathname, including duplicates and a late pa
         ['-日志', event, count, size, delta]);
     }
   }
+  fs.writeFileSync(join(dir, 'staged'), 'new');
   fs.mkdirSync(join(dir, 'later'));
-  fs.writeFileSync(join(dir, late), 'new');
-  assert.equal((await record()).event, 'created');
+  fs.renameSync(join(dir, 'staged'), join(dir, late));
+  const created = await record();
+  assert.deepEqual([created.path, created.event, created.sizeBytes, created.eventCount],
+    [late, 'created', 3, 1]);
   fs.appendFileSync(file, 'd');
   await pair('changed', 1, 4, 1);
   // Change mtime explicitly so coarse clocks also reveal a same-size overwrite.
@@ -85,12 +100,16 @@ test('observes lifecycle changes by pathname, including duplicates and a late pa
   await both('replaced', 4, 3);
   fs.renameSync(file, join(dir, 'rotated'));
   await both('deleted', null, null);
-  fs.writeFileSync(file, 'fresh');
-  await both('recreated', 5, null);
+  // Opening a new file and filling it are distinct observable states. Wait
+  // for both operands to see the empty file before writing its contents.
+  fs.writeFileSync(file, '');
+  await both('recreated', 0, null);
+  fs.appendFileSync(file, 'fresh');
+  await both('changed', 5, 5);
 });
 
 test('pauses on backpressure, retries failed watchers and releases resources', async t => {
-  const dir = directory(t);
+  const { dir, cleanup } = fixture(t);
   const file = join(dir, 'a');
   fs.writeFileSync(file, 'A');
   const output = new EventEmitter();
@@ -110,7 +129,7 @@ test('pauses on backpressure, retries failed watchers and releases resources', a
   };
   let emitted = new Promise(resolve => { resume = resolve; });
   const stop = monitor([file, file], true, output, { watch, pollMs: 10 });
-  t.after(stop);
+  cleanup.push(stop);
   await emitted;
   watchers[0].watcher.emit('error', new Error('native watcher failed'));
   for (let i = 0; i < 1000; i++) watchers[0].callback('change', null);
@@ -138,19 +157,23 @@ test('pauses on backpressure, retries failed watchers and releases resources', a
 
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
   test(`handles ${signal} after human output`, { skip: process.platform === 'win32' }, async t => {
-    const dir = directory(t);
-    const { child, line, closed } = launch(t, dir, ['--watch', 'absent']);
+    const { start, cleanup } = fixture(t);
+    const { child, line, closed } = launch(start, ['--watch', 'absent']);
     assert.match(await line(), /"absent" missing #0: file not found/);
+    const timeout = setTimeout(() => child.kill('SIGKILL'), 12000);
+    cleanup.push(() => clearTimeout(timeout));
     child.kill(signal);
     assert.deepEqual(await closed, [code, null]);
   });
 }
 
 test('a disconnected reader stops the monitor on its next output', async t => {
-  const dir = directory(t);
-  const { child, line, closed } = launch(t, dir, ['--watch', '--json', 'log']);
+  const { dir, start } = fixture(t);
+  const { child, line, closed } = launch(start, ['--watch', '--json', 'log']);
   assert.equal(JSON.parse(await line()).event, 'missing');
+  const disconnected = once(child.stdout, 'close');
   child.stdout.destroy();
+  await disconnected;
   fs.writeFileSync(join(dir, 'log'), 'created');
   const timeout = setTimeout(() => child.kill('SIGKILL'), 12000);
   try { assert.deepEqual(await closed, [0, null]); }
@@ -158,7 +181,7 @@ test('a disconnected reader stops the monitor on its next output', async t => {
 });
 
 test('termination has a deadline when output cannot drain', { skip: process.platform === 'win32' }, async t => {
-  const dir = directory(t);
+  const { start, cleanup } = fixture(t);
   const script = `
     const { runWatch } = require(process.argv[1]);
     const write = process.stdout.write.bind(process.stdout);
@@ -169,17 +192,16 @@ test('termination has a deadline when output cannot drain', { skip: process.plat
     };
     runWatch(Array(500).fill('a'.repeat(4000)), true);
   `;
-  const child = spawn(process.execPath, ['-e', script, require.resolve('../src/watch')], {
-    cwd: dir, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-  });
-  const closed = once(child, 'close');
+  const { child, closed } = start(['-e', script, require.resolve('../src/watch')],
+    ['ignore', 'pipe', 'inherit', 'ipc']);
+  const exited = once(child, 'exit');
   const timeout = setTimeout(() => child.kill('SIGKILL'), 12000);
-  t.after(() => clearTimeout(timeout));
+  cleanup.push(() => clearTimeout(timeout));
   const ready = await Promise.race([once(child, 'message'), closed]);
   assert.equal(ready[0], 'paused');
   child.kill('SIGTERM');
   // Drain only after exit: child 'close' can wait for the parent's stream.
-  await once(child, 'exit');
+  await exited;
   child.stdout.resume();
   assert.deepEqual(await closed, [143, null]);
 });
