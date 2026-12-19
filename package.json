@@ -1,0 +1,17 @@
+{
+  "name": "fileage",
+  "version": "0.1.0",
+  "description": "Show the elapsed time since a file's modification timestamp.",
+  "repository": "github:Tmm0k/fileage",
+  "license": "UNLICENSED",
+  "bin": {
+    "fileage": "bin/fileage.js"
+  },
+  "files": ["bin", "src"],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
