@@ -6,25 +6,54 @@ const { normalizeOptions } = require('../src/options');
 const { version } = require('../package.json');
 const formatAge = require('../src/format-age');
 
-const usage = `Usage: fileage [--json] [--] <path>...
-       fileage --watch [--json] [--] <path>...
-       fileage --active [--duration <ms>] [--interval <ms>] [--json] [--] <path>...
-       fileage --wait [--quiet <ms>] [--timeout <ms>] [--interval <ms>] [--json] [--] <path>...
+const usage = `Usage: fileage [options] [--] <path>...
        fileage --help
        fileage --version
 
-Show the age of each file's modification timestamp.
-Use --json for an array with age or --active, NDJSON with --watch, or one object with --wait.
-Use --active to observe changes for 5000 ms with checks every 250 ms by default.
-Observed changes cannot establish whether a process is still writing.
-The default interval shortens to fit windows under 250 ms.
-Timing values are integer milliseconds (50 to 2147483647). For --active, interval <= duration.
-Active exit codes: 0 activity observed, 1 all quiet, 2 unknown or invalid usage.
-Use --wait for all files to stay quiet together (quiet 2000 ms, timeout 30000 ms,
-interval 250 ms by default). Require interval <= quiet < timeout.
-Missing files wait for creation. Quiet cannot guarantee a completed or unlocked file.
-Wait exit codes: 0 quiet, 1 timeout, 2 error, 130 SIGINT, 143 SIGTERM.
-Use -- before a path that starts with a dash.`;
+Check file modification age, monitor changes, or wait for quiet.
+
+Modes:
+  (default)         Show time since the last modification timestamp.
+  --watch           Monitor changes continuously (Ctrl+C to stop).
+  --active          Check for activity during an observation window.
+  --wait            Wait until all requested files are quiet together.
+
+Options:
+  --json            Output machine-readable JSON (NDJSON for --watch).
+  --duration <ms>   --active observation window (default: 5000).
+  --interval <ms>   --active/--wait check interval (default: 250).
+  --quiet <ms>      --wait required quiet period (default: 2000).
+  --timeout <ms>    --wait time limit (default: 30000).
+  --help            Show this help.
+  --version         Show the installed version.
+  --                Treat all following arguments as literal paths.
+
+Examples:
+  fileage report.csv
+  fileage report.csv app.log
+  fileage --json report.csv
+  fileage --watch app.log
+  fileage --active --duration 10000 app.log
+  fileage --wait --quiet 3000 report.csv
+
+Notes:
+  Choose one mode. Put flags before paths; quote paths containing spaces.
+  Timing values are integer milliseconds (50 to 2147483647).
+  For --active, interval <= duration. For --wait, interval <= quiet < timeout.
+  The default interval shortens to fit shorter windows.
+  --wait allows missing files to appear before the timeout.
+  Observed changes do not prove a process is still writing.
+  Quiet does not guarantee that a file is complete or unlocked.
+
+Exit codes:
+  Age:       0 all paths succeed, 1 error.
+  --watch:   0 closed output pipe, 1 invalid usage/fatal error.
+  --active:  0 activity observed, 1 all quiet, 2 unknown/error.
+  --wait:    0 quiet, 1 timeout, 2 error.
+  Monitoring: 130 interrupted (SIGINT), 143 terminated (SIGTERM).
+
+JSON: age/--active return arrays; --wait returns one object;
+      --watch returns one event per line.`;
 
 function report(paths, json) {
   const now = Date.now();

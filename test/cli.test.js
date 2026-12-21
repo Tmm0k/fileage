@@ -40,7 +40,24 @@ function fixture(name, ageMinutes) {
 }
 
 test('help and package version', () => {
-  assert.match(run(['--help'], 0), /Usage: fileage/);
+  const help = run(['--help'], 0);
+  assert.match(help, /^Usage: fileage/);
+  for (const heading of ['Modes:', 'Options:', 'Examples:', 'Notes:', 'Exit codes:']) {
+    assert.ok(help.includes(heading), `Missing help section: ${heading}`);
+  }
+  for (const flag of ['--watch', '--active', '--wait', '--json', '--duration',
+    '--interval', '--quiet', '--timeout', '--help', '--version']) {
+    assert.ok(help.includes(flag), `Missing flag: ${flag}`);
+  }
+  for (const example of ['fileage report.csv', 'fileage --watch app.log',
+    'fileage --active --duration 10000 app.log', 'fileage --wait --quiet 3000 report.csv']) {
+    assert.ok(help.includes(example), `Missing example: ${example}`);
+  }
+  for (const value of [5000, 250, 2000, 30000]) {
+    assert.ok(help.includes(`(default: ${value})`), `Missing default: ${value}`);
+  }
+  assert.ok(help.split(/\r?\n/).every(line => line.length <= 80));
+  assert.equal(run(['--unknown'], 1), help);
   assert.equal(run(['--version'], 0), version);
 });
 
