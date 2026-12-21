@@ -51,11 +51,37 @@ Exit codes:
   --active:  0 activity observed, 1 all quiet, 2 unknown/error.
   --wait:    0 quiet, 1 timeout, 2 error.
   Monitoring: 130 interrupted (SIGINT), 143 terminated (SIGTERM).
+  Failed stdout delivery: age 1, --active/--wait 2; --watch 0 on a closed
+  pipe, otherwise 1.
 
 JSON: age/--active return arrays; --wait returns one object;
       --watch returns one event per line.`;
 
+// Use explicit writes: Console can suppress stdout errors (including EPIPE).
+// Keep the error listener installed until process exit, since a write can report
+// the same failure through both its callback and the stream's error event.
+function finiteOutput(code) {
+  const output = process.stdout;
+  let failed = false;
+  function fail(error) {
+    if (failed) return;
+    failed = true;
+    process.exitCode = code;
+    console.error(`fileage: output: ${error.message}`);
+  }
+  output.on('error', fail);
+  return line => {
+    if (failed) return;
+    try {
+      output.write(line + '\n', error => { if (error) fail(error); });
+    } catch (error) {
+      fail(error);
+    }
+  };
+}
+
 function report(paths, json) {
+  const write = finiteOutput(1);
   const now = Date.now();
   const records = [];
   for (const path of paths) {
@@ -67,10 +93,10 @@ function report(paths, json) {
       console.error(`fileage: ${path}: ${result.error.message}`);
     } else {
       const age = formatAge(result.ageMs);
-      console.log(paths.length > 1 ? `${path}: ${age}` : age);
+      write(paths.length > 1 ? `${path}: ${age}` : age);
     }
   }
-  if (json) console.log(JSON.stringify(records));
+  if (json) write(JSON.stringify(records));
 }
 
 function parse(args) {
@@ -144,14 +170,11 @@ function runFinite(options) {
   const stop = observe(options.paths, options, (results, code) => {
     cleanup();
     process.exitCode = code;
-    process.stdout.once('error', error => {
-      console.error(`fileage: output: ${error.message}`);
-      process.exitCode = 2;
-    });
-    if (options.json) console.log(JSON.stringify(results));
-    else if (options.active) console.log(results.map(activityLine).join('\n'));
+    const write = finiteOutput(2);
+    if (options.json) write(JSON.stringify(results));
+    else if (options.active) write(results.map(activityLine).join('\n'));
     else if (code === 2) console.error(waitReport(results));
-    else console.log(waitReport(results));
+    else write(waitReport(results));
   });
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', terminate);
@@ -159,9 +182,9 @@ function runFinite(options) {
 
 const args = process.argv.slice(2);
 if (args.length === 1 && args[0] === '--help') {
-  console.log(usage);
+  finiteOutput(1)(usage);
 } else if (args.length === 1 && args[0] === '--version') {
-  console.log(version);
+  finiteOutput(1)(version);
 } else {
   const options = parse(args);
   if (!options) {
