@@ -6,7 +6,7 @@ Show how long ago a file's modification timestamp was recorded. Requires Node.js
 
 ## Node.js API
 
-Install the tarball as described [below](#try-it-from-a-checkout). The package runs locally and returns plain JavaScript data. It never prints results, changes exit codes, installs process signal handlers or contacts a service.
+Once published, install with `npm install fileage`, or install the tarball as described [below](#try-it-from-a-checkout). The package runs locally and returns plain JavaScript data. It never prints results, changes exit codes, installs process signal handlers or contacts a service.
 
 Use named imports in ES modules or destructure `require('fileage')` in CommonJS. TypeScript declarations are included for both formats. With NodeNext resolution you can also use `import type { WatchEvent, WaitReport } from 'fileage'`.
 
@@ -81,6 +81,10 @@ Invalid paths (including empty strings or embedded null bytes), option names and
 
 The library uses Node built-ins without native add-ons. Raspberry Pi OS ARM64 with Node.js 18+ is expected to work, but has not been verified on a Raspberry Pi. Filesystem precision and native notifications vary by platform.
 
+## Installation
+
+Once Fileage is published to npm, install globally with `npm install -g fileage`, run without a global installation using `npx fileage report.csv`, or install as a Node.js library with `npm install fileage`.
+
 ## Try it from a checkout
 
 Run `node bin/fileage.js README.md` from the repository root. To try the installed command, run `npm pack` here, then install the resulting archive in a temporary npm project with `npm install /path/to/fileage-0.1.0.tgz`. Run `npx --no-install fileage --help` there.
@@ -139,6 +143,7 @@ Stable error codes are `NOT_FOUND`, `DANGLING_SYMLINK`, `PERMISSION_DENIED`, `SY
 | --- | --- | --- |
 | All paths succeed, or standalone help/version | 0 | Output on stdout. |
 | One or more paths fail | 1 | Every path is processed. JSON mode puts all results on stdout and leaves stderr empty. Human mode prints successes to stdout and diagnostics to stderr. |
+| Failed stdout delivery (including a closed pipe) | 1 | Diagnostic on stderr where possible; output may be incomplete. |
 | Invalid invocation | 1 | Empty stdout and usage on stderr. Includes zero operands, empty operands, unknown or repeated options and invalid option combinations. |
 
 For a script or agent, pass each path as a separate argument and capture both streams. For example, from a checkout in Node.js:
@@ -202,10 +207,10 @@ A timestamp update alone can trigger activity. Short-lived changes between check
 | --- | --- |
 | 0 | At least one active operand and no unknown results. |
 | 1 | Every operand was quiet. |
-| 2 | Any unknown result, invalid active usage or fatal failure. Invalid usage writes diagnostics to stderr and leaves stdout empty. |
+| 2 | Any unknown result, invalid active usage, failed stdout delivery or fatal failure. Invalid usage writes diagnostics to stderr and leaves stdout empty. |
 | 130 / 143 | Handled SIGINT / SIGTERM during observation. Fileage cancels without a partial report. |
 
-Scripts and agents should parse the complete array whenever a report is available, including on exits 1 and 2. Check each status before acting on a mixed batch. For example, in a POSIX shell:
+Scripts and agents should parse the complete array whenever a report is available, including on exits 1 and 2. If stdout delivery fails (including a closed pipe), activity exits 2 and output may be incomplete. Check each status before acting on a mixed batch. For example, in a POSIX shell:
 
 ```sh
 status=0
@@ -279,10 +284,10 @@ For a completed wait, JSON stdout contains one newline-terminated object. Every 
 | 0 | `quiet` | All files passed verification together. |
 | 1 | `timeout` | The deadline arrived first, including when a path remained missing. |
 | 2 | `error` | A terminal filesystem error ended observation. |
-| 2 | No report | Invalid usage or a fatal failure. Diagnostics go to stderr. |
+| 2 | No complete report | Invalid usage, failed stdout delivery or a fatal failure. Diagnostics go to stderr where possible. |
 | 130 / 143 | No report | Handled SIGINT / SIGTERM during observation. |
 
-Human mode writes quiet and timeout reports to stdout and terminal errors to stderr. In a POSIX shell, capture the exit code even when the wait times out:
+Human mode writes quiet and timeout reports to stdout and terminal errors to stderr. Failed stdout delivery (including a closed pipe) exits 2 and may leave incomplete output. In a POSIX shell, capture the exit code even when the wait times out:
 
 ```sh
 status=0
@@ -341,7 +346,7 @@ Fileage watches parent directories for low-latency hints and rechecks metadata o
 
 Native notifications can be merged or missed, especially on network or virtual filesystems. A rotation can appear as a replacement or as deletion followed by recreation, depending on which states fileage observes. When output is slow, fileage pauses emission and keeps at most one pending check per operand. This coalescing can suppress intermediate transitions. The count measures emitted observations and cannot tell you how many writes occurred or whether a process is actively writing.
 
-Watch mode keeps running through per-path errors. Invalid usage exits 1 with empty stdout and usage on stderr. Fatal monitor or output failures exit 1. A handled Ctrl-C (`SIGINT`) exits 130 and a handled `SIGTERM` exits 143. Forced termination by the OS, including Windows process termination, can bypass signal handlers. A detected closed output pipe exits 0; detection can require another write. Shutdown closes watchers and timers and allows up to 250 ms for buffered output before exit. A stalled consumer can lose the final buffered data.
+Watch mode keeps running through per-path errors. Invalid usage exits 1 with empty stdout and usage on stderr. Fatal monitor or output failures exit 1. A handled Ctrl-C (`SIGINT`) exits 130 and a handled `SIGTERM` exits 143. Forced termination by the OS, including Windows process termination, can bypass signal handlers. A detected closed output pipe (EPIPE or ECONNRESET) exits 0; detection can require another write. Other stdout failures exit 1 with a diagnostic on stderr where possible. This applies to human and NDJSON output. Shutdown closes watchers and timers and allows up to 250 ms for buffered output before exit. A stalled consumer can lose the final buffered data.
 
 ## What the timestamp tells you
 

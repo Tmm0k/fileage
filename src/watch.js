@@ -11,10 +11,18 @@ function humanLine(record) {
   return `${observedAt} ${JSON.stringify(path)} ${event} #${eventCount}: ${details}${previous}${delta}`;
 }
 
-function monitor(paths, json, output, options) {
+function monitor(paths, json, output, options, onOutputError) {
   const { stop, resume } = startMonitor(paths, record => {
     const line = json ? JSON.stringify(record) : humanLine(record);
-    return output.write(line + '\n');
+    try {
+      return output.write(line + '\n', onOutputError && (error => {
+        if (error) onOutputError(error);
+      }));
+    } catch (error) {
+      if (!onOutputError) throw error;
+      onOutputError(error);
+      return false;
+    }
   }, options);
   output.on('drain', resume);
   return () => {
@@ -29,7 +37,7 @@ function runWatch(paths, json) {
   const output = process.platform === 'win32' && !process.stdout.isTTY
     ? fs.createWriteStream(null, { fd: 1, autoClose: false })
     : process.stdout;
-  const stop = monitor(paths, json, output);
+  const stop = monitor(paths, json, output, undefined, fail);
   let stopped = false;
 
   function finish(code) {
@@ -44,13 +52,16 @@ function runWatch(paths, json) {
   }
   function interrupt() { finish(130); }
   function terminate() { finish(143); }
-  output.once('error', error => {
+  function fail(error) {
+    if (stopped) return;
     if (['EPIPE', 'ECONNRESET'].includes(error.code)) finish(0);
     else {
       console.error(`fileage: output: ${error.message}`);
       finish(1);
     }
-  });
+  }
+  // The write callback and stream error event can both report a failure.
+  output.on('error', fail);
   output.once('close', () => finish(0));
   process.once('SIGINT', interrupt);
   process.once('SIGTERM', terminate);

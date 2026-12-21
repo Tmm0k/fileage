@@ -1,7 +1,8 @@
 {
   "name": "fileage",
   "version": "0.1.0",
-  "description": "Show the elapsed time since a file's modification timestamp.",
+  "description": "A lightweight CLI and Node.js library for checking file age, detecting activity, monitoring changes, and waiting for files to become quiet.",
+  "keywords": ["cli", "filesystem", "file-age", "mtime", "file-monitoring", "file-watcher", "automation", "ai-agents", "nodejs"],
   "repository": "github:Tmm0k/fileage",
   "license": "MIT",
   "bin": {
