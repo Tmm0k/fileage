@@ -1,4 +1,4 @@
-import api = require('fileage');
+import api = require('fileage-cli');
 
 const paths = ['sample.txt', 'missing.txt'] as const;
 const ages: api.AgeResult[] = api.getFileAge(paths);

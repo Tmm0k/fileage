@@ -1,5 +1,5 @@
 {
-  "name": "fileage",
+  "name": "fileage-cli",
   "version": "0.1.0",
   "description": "A lightweight CLI and Node.js library for checking file age, detecting activity, monitoring changes, and waiting for files to become quiet.",
   "keywords": ["cli", "filesystem", "file-age", "mtime", "file-monitoring", "file-watcher", "automation", "ai-agents", "nodejs"],
