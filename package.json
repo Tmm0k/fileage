@@ -1,0 +1,38 @@
+{
+  "name": "fileage",
+  "version": "0.1.0",
+  "description": "A lightweight CLI and Node.js library for checking file age, detecting activity, monitoring changes, and waiting for files to become quiet.",
+  "keywords": ["cli", "filesystem", "file-age", "mtime", "file-monitoring", "file-watcher", "automation", "ai-agents", "nodejs"],
+  "repository": "github:Tmm0k/fileage",
+  "license": "MIT",
+  "bin": {
+    "fileage": "bin/fileage.js"
+  },
+  "main": "./src/index.js",
+  "types": "./types/index.d.cts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./types/index.d.mts",
+        "default": "./src/index.mjs"
+      },
+      "require": {
+        "types": "./types/index.d.cts",
+        "default": "./src/index.js"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["bin", "src", "types"],
+  "scripts": {
+    "test": "node --test",
+    "check:package": "node scripts/check-package.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "@types/node": "18.19.130",
+    "typescript": "5.9.3"
+  }
+}
