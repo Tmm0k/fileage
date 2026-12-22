@@ -1,10 +1,10 @@
 # Fileage
 
-[![npm version](https://img.shields.io/npm/v/fileage)](https://www.npmjs.com/package/fileage)
-[![npm monthly downloads](https://img.shields.io/npm/dm/fileage)](https://www.npmjs.com/package/fileage)
+[![npm version](https://img.shields.io/npm/v/fileage-cli)](https://www.npmjs.com/package/fileage-cli)
+[![npm monthly downloads](https://img.shields.io/npm/dm/fileage-cli)](https://www.npmjs.com/package/fileage-cli)
 [![CI](https://github.com/Tmm0k/fileage/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Tmm0k/fileage/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/github/license/Tmm0k/fileage)](https://github.com/Tmm0k/fileage/blob/main/LICENSE)
-[![Node.js 18+](https://img.shields.io/node/v/fileage)](https://nodejs.org/)
+[![Node.js 18+](https://img.shields.io/node/v/fileage-cli)](https://nodejs.org/)
 
 **Understand how files change over time.**
 
@@ -17,19 +17,19 @@ A lightweight CLI and Node.js library for developers, scripts and AI agents. Wor
 **Install the CLI globally:**
 
 ```bash
-npm install -g fileage
+npm install -g fileage-cli
 ```
 
 **Run without a global installation:**
 
 ```bash
-npx fileage report.csv
+npx fileage-cli report.csv
 ```
 
 **Install as a Node.js library:**
 
 ```bash
-npm install fileage
+npm install fileage-cli
 ```
 
 ## Usage
@@ -93,7 +93,7 @@ Run `fileage --help` for all options.
 ## Node.js API
 
 ```js
-import { getFileAge } from 'fileage';
+import { getFileAge } from 'fileage-cli';
 
 const results = getFileAge('report.csv');
 console.log(results);
