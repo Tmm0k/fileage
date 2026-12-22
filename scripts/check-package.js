@@ -61,7 +61,7 @@ function verifyLibrary() {
 }
 
 async function verifyWatch() {
-  const installed = join(project, 'node_modules', 'fileage');
+  const installed = join(project, 'node_modules', 'fileage-cli');
   const entry = require(join(installed, 'package.json')).bin.fileage;
   const child = spawn(process.execPath, [join(installed, entry), '--watch', '--json', 'sample.txt'], {
     cwd: project, stdio: ['ignore', 'pipe', 'inherit'],
@@ -91,6 +91,9 @@ async function verifyWatch() {
 
 async function main() {
   const [pack] = JSON.parse(npm(['pack', '--json', '--pack-destination', temp], root));
+  assert.equal(pack.name, 'fileage-cli');
+  assert.equal(pack.version, version);
+  assert.equal(pack.filename, `fileage-cli-${version}.tgz`);
   const files = pack.files.map(file => file.path).sort();
   assert.deepEqual(files, [
     'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
@@ -104,9 +107,16 @@ async function main() {
   fs.writeFileSync(join(project, 'package.json'), '{"private":true}');
   npm(['install', '--no-audit', '--no-fund', join(temp, pack.filename)], project);
 
-  const installed = join(project, 'node_modules', 'fileage');
-  assert.equal(require(join(installed, 'package.json')).license, 'MIT');
-  assert.equal(require('../package-lock.json').packages[''].license, 'MIT');
+  const installed = join(project, 'node_modules', 'fileage-cli');
+  const metadata = require(join(installed, 'package.json'));
+  assert.equal(metadata.name, 'fileage-cli');
+  assert.deepEqual(metadata.bin, { fileage: 'bin/fileage.js' });
+  assert.equal(metadata.version, version);
+  assert.equal(metadata.license, 'MIT');
+  const lock = require('../package-lock.json');
+  assert.equal(lock.name, 'fileage-cli');
+  assert.equal(lock.packages[''].name, 'fileage-cli');
+  assert.equal(lock.packages[''].license, 'MIT');
   assert.deepEqual(fs.readFileSync(join(installed, 'LICENSE')), fs.readFileSync(join(root, 'LICENSE')));
 
   verifyTypes();
@@ -114,6 +124,7 @@ async function main() {
   fs.writeFileSync(join(project, 'clock.cjs'), `Date.now = () => ${now};`);
   assert.match(cli(['--help'], 0), /Usage: fileage/);
   assert.equal(cli(['--version'], 0), version);
+  assert.equal(npm(['exec', '--offline', '--', 'fileage-cli', '--version'], project).trim(), version);
   const fixture = join(project, 'sample.txt');
   fs.writeFileSync(fixture, 'example');
   const modified = new Date(now - 90 * 60000);

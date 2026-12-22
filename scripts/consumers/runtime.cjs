@@ -12,7 +12,7 @@ function processState() {
 
 async function consume() {
   const before = processState();
-  const api = process.argv[2] === 'esm' ? await import('fileage') : require('fileage');
+  const api = process.argv[2] === 'esm' ? await import('fileage-cli') : require('fileage-cli');
   assert.deepEqual(Object.keys(api).sort(), ['detectActivity', 'getFileAge', 'waitForQuiet', 'watchFiles']);
   const path = 'sample.txt';
   assert.equal(api.getFileAge(path)[0].status, 'ok');
