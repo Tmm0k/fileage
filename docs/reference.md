@@ -6,7 +6,7 @@ Show how long ago a file's modification timestamp was recorded. Requires Node.js
 
 ## Node.js API
 
-Once published, install with `npm install fileage`, or install the tarball as described [below](#try-it-from-a-checkout). The package runs locally and returns plain JavaScript data. It never prints results, changes exit codes, installs process signal handlers or contacts a service.
+Install with `npm install fileage`, or install the tarball as described [below](#try-it-from-a-checkout). The package runs locally and returns plain JavaScript data. It never prints results, changes exit codes, installs process signal handlers or contacts a service.
 
 Use named imports in ES modules or destructure `require('fileage')` in CommonJS. TypeScript declarations are included for both formats. With NodeNext resolution you can also use `import type { WatchEvent, WaitReport } from 'fileage'`.
 
@@ -83,7 +83,7 @@ The library uses Node built-ins without native add-ons. Raspberry Pi OS ARM64 wi
 
 ## Installation
 
-Once Fileage is published to npm, install globally with `npm install -g fileage`, run without a global installation using `npx fileage report.csv`, or install as a Node.js library with `npm install fileage`.
+Install globally with `npm install -g fileage`, run without a global installation using `npx fileage report.csv`, or install as a Node.js library with `npm install fileage`.
 
 ## Try it from a checkout
 

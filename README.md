@@ -1,44 +1,49 @@
 # Fileage
 
+[![npm version](https://img.shields.io/npm/v/fileage)](https://www.npmjs.com/package/fileage)
+[![npm monthly downloads](https://img.shields.io/npm/dm/fileage)](https://www.npmjs.com/package/fileage)
+[![CI](https://github.com/Tmm0k/fileage/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Tmm0k/fileage/actions/workflows/ci.yml)
+[![MIT license](https://img.shields.io/github/license/Tmm0k/fileage)](https://github.com/Tmm0k/fileage/blob/main/LICENSE)
+[![Node.js 18+](https://img.shields.io/node/v/fileage)](https://nodejs.org/)
+
+**Understand how files change over time.**
+
 Find out how long ago a file was modified, detect activity, monitor changes, or wait for files to become quiet.
 
 A lightweight CLI and Node.js library for developers, scripts and AI agents. Works locally with Node.js 18+ and zero runtime dependencies.
 
 ## Installation
 
-The following npm commands will be available once Fileage is published.
-
-Install globally:
+**Install the CLI globally:**
 
 ```bash
 npm install -g fileage
 ```
 
-Run without a global installation:
+**Run without a global installation:**
 
 ```bash
 npx fileage report.csv
 ```
 
-For development or pre-release testing, install from source:
+**Install as a Node.js library:**
 
 ```bash
-git clone --branch develop https://github.com/Tmm0k/fileage.git
-cd fileage
-npm pack
-npm install -g ./fileage-0.1.0.tgz
+npm install fileage
 ```
-
-Or run it directly from the checkout with `node bin/fileage.js README.md`.
 
 ## Usage
 
-Check one or more files:
+Check a single file:
 
 ```console
 $ fileage report.csv
 2 hours ago
+```
 
+Check multiple files:
+
+```console
 $ fileage report.csv app.log
 report.csv: 2 hours ago
 app.log: 12 seconds ago
@@ -86,12 +91,6 @@ Watch mode returns newline-delimited JSON for streaming events.
 Run `fileage --help` for all options.
 
 ## Node.js API
-
-Once published, install the library in your Node.js project:
-
-```bash
-npm install fileage
-```
 
 ```js
 import { getFileAge } from 'fileage';
