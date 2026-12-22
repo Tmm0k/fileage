@@ -6,6 +6,8 @@
 [![MIT license](https://img.shields.io/github/license/Tmm0k/fileage)](https://github.com/Tmm0k/fileage/blob/main/LICENSE)
 [![Node.js 18+](https://img.shields.io/node/v/fileage)](https://nodejs.org/)
 
+**Understand how files change over time.**
+
 Find out how long ago a file was modified, detect activity, monitor changes, or wait for files to become quiet.
 
 A lightweight CLI and Node.js library for developers, scripts and AI agents. Works locally with Node.js 18+ and zero runtime dependencies.
