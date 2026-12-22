@@ -6,12 +6,12 @@ Show how long ago a file's modification timestamp was recorded. Requires Node.js
 
 ## Node.js API
 
-Install with `npm install fileage`, or install the tarball as described [below](#try-it-from-a-checkout). The package runs locally and returns plain JavaScript data. It never prints results, changes exit codes, installs process signal handlers or contacts a service.
+Install with `npm install fileage-cli`, or install the tarball as described [below](#try-it-from-a-checkout). The package runs locally and returns plain JavaScript data. It never prints results, changes exit codes, installs process signal handlers or contacts a service.
 
-Use named imports in ES modules or destructure `require('fileage')` in CommonJS. TypeScript declarations are included for both formats. With NodeNext resolution you can also use `import type { WatchEvent, WaitReport } from 'fileage'`.
+Use named imports in ES modules or destructure `require('fileage-cli')` in CommonJS. TypeScript declarations are included for both formats. With NodeNext resolution you can also use `import type { WatchEvent, WaitReport } from 'fileage-cli'`.
 
 ```js
-import { getFileAge, detectActivity, watchFiles, waitForQuiet } from 'fileage';
+import { getFileAge, detectActivity, watchFiles, waitForQuiet } from 'fileage-cli';
 
 const files = ['export.csv', 'manifest.json'];
 for (const result of getFileAge(files)) {
@@ -36,7 +36,7 @@ Each function accepts a path string or a nonempty array of strings. Paths are li
 For scripts and AI agents, branch on status and stable error codes. A missing file produces an age error, can leave activity unknown, and can recover during a watch or wait. Quiet requires all files to be available and quiet together. A timeout or filesystem error resolves to a report. Observed inactivity cannot guarantee that a writer finished or released a lock.
 
 ```js
-const { waitForQuiet } = require('fileage');
+const { waitForQuiet } = require('fileage-cli');
 
 async function checkExport(signal) {
   const report = await waitForQuiet(['export.csv', 'manifest.json'], {
@@ -55,7 +55,7 @@ async function checkExport(signal) {
 Pass an optional `signal` to any asynchronous operation. Aborting rejects a pending operation or the pending or next watch read with an `AbortError` (`code: 'ABORT_ERR'`, `cause: signal.reason`). A pre-aborted signal prevents monitoring. Calls are independent unless you intentionally cancel several with the same signal.
 
 ```js
-import { watchFiles } from 'fileage';
+import { watchFiles } from 'fileage-cli';
 
 const controller = new AbortController();
 const timer = setTimeout(() => controller.abort(), 10000);
@@ -83,11 +83,11 @@ The library uses Node built-ins without native add-ons. Raspberry Pi OS ARM64 wi
 
 ## Installation
 
-Install globally with `npm install -g fileage`, run without a global installation using `npx fileage report.csv`, or install as a Node.js library with `npm install fileage`.
+Install globally with `npm install -g fileage-cli`, run without a global installation using `npx fileage-cli report.csv`, or install as a Node.js library with `npm install fileage-cli`.
 
 ## Try it from a checkout
 
-Run `node bin/fileage.js README.md` from the repository root. To try the installed command, run `npm pack` here, then install the resulting archive in a temporary npm project with `npm install /path/to/fileage-0.1.0.tgz`. Run `npx --no-install fileage --help` there.
+Run `node bin/fileage.js README.md` from the repository root. To try the installed command, run `npm pack` here, then install the resulting archive in a temporary npm project with `npm install /path/to/fileage-cli-0.1.0.tgz`. Run `npx --no-install fileage --help` there.
 
 ## Usage
 

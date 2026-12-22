@@ -1,5 +1,5 @@
-import { getFileAge, detectActivity, waitForQuiet, watchFiles } from 'fileage';
-import type { FileageErrorCode, WatchEvent, WaitReport } from 'fileage';
+import { getFileAge, detectActivity, waitForQuiet, watchFiles } from 'fileage-cli';
+import type { FileageErrorCode, WatchEvent, WaitReport } from 'fileage-cli';
 
 const age = getFileAge('sample.txt')[0];
 if (age.status === 'ok') age.modifiedAt.toUpperCase();
