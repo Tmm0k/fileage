@@ -415,3 +415,54 @@ test('continuous native hints coalesce and excluded hints do not force scans', {
     assert.ok(scans >= 2 && scans <= 10, `unexpected scan count: ${scans}`);
   } finally { clearInterval(timer); }
 });
+
+test('CLI delivers watcher hints without polling for files, directories and mixed operands', async t => {
+  const root = fixture(t);
+  const preload = join(root, 'hints.cjs');
+  fs.mkdirSync(join(root, 'src'));
+  // The parent signals after all initial records. No periodic scan can mask
+  // a missing attachment, and the test does not depend on host notifications.
+  fs.writeFileSync(preload, `
+    const fs = require('node:fs');
+    const { EventEmitter } = require('node:events');
+    global.setInterval = () => undefined;
+    fs.watch = (parent, notify) => {
+      const handle = new EventEmitter();
+      const hint = () => notify('change', 'input');
+      process.stdin.on('data', hint);
+      handle.close = () => process.stdin.off('data', hint);
+      return handle;
+    };
+  `);
+  for (const operands of [['input'], ['src'], ['input', 'src']]) {
+    const files = operands.map(p => p === 'src' ? join(p, 'input') : p);
+    for (const file of files) fs.writeFileSync(join(root, file), 'a');
+    const child = spawn(process.execPath, ['-r', preload, cli, '--watch', '--initial', '--json', ...operands],
+      { cwd: root, stdio: ['pipe', 'pipe', 'inherit'] });
+    const closed = once(child, 'close');
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+    try {
+      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+      async function records(event) {
+        const paths = [];
+        for (const file of files) {
+          const next = await lines.next();
+          assert.ok(!next.done, 'missing ' + event + ' for ' + operands);
+          const record = JSON.parse(next.value);
+          assert.equal(record.event, event);
+          assert.equal(record.sizeBytes, event === 'initial' ? 1 : 2);
+          paths.push(record.path);
+        }
+        assert.deepEqual(paths.sort(), files.slice().sort());
+      }
+      await records('initial');
+      for (const file of files) fs.appendFileSync(join(root, file), 'b');
+      child.stdin.write('hint');
+      await records('changed');
+    } finally {
+      clearTimeout(timer);
+      child.kill('SIGKILL');
+      await closed;
+    }
+  }
+});

@@ -31,16 +31,17 @@ function monitor(paths, json, output, options, onOutputError) {
   };
 }
 
-function runWatch(paths, json, options) {
+function runWatch(paths, json, { recursive, initial, exclude } = {}) {
   // Redirected stdout can write synchronously on Windows. Keep blocking writes
   // off the event loop so a stalled reader cannot prevent signal handling.
   const output = process.platform === 'win32' && !process.stdout.isTTY
     ? fs.createWriteStream(null, { fd: 1, autoClose: false })
     : process.stdout;
   const stop = monitor(paths, json, output, {
-    ...options, directories: true, onError: fail,
+    // The CLI's boolean "watch" flag must never replace the fs.watch factory.
+    recursive, initial, exclude, directories: true, onError: fail,
     onDirectoryReady: count => console.error(
-      `fileage: monitoring ready (${count} directory root${count === 1 ? '' : 's'}, ${options.recursive ? 'recursive' : 'non-recursive'})`),
+      `fileage: monitoring ready (${count} directory root${count === 1 ? '' : 's'}, ${recursive ? 'recursive' : 'non-recursive'})`),
   }, fail);
   let stopped = false;
 
