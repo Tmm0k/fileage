@@ -311,6 +311,67 @@ $ fileage --watch -- "app log" worker.log
 2026-12-19T12:00:02.100Z "app log" changed #1: mtime 2026-12-19T12:00:02.080Z, 120 B, previous 100 B, delta +20 B
 ```
 
+### Directory and project monitoring
+
+```sh
+fileage --watch ./output/
+fileage --watch --recursive --exclude .git --exclude node_modules --exclude .next ./city-compare-web
+fileage --watch --recursive --json --exclude .git --exclude node_modules --exclude .next . > ../citylens-activity.ndjson
+```
+
+An existing directory operand watches its immediate regular files. Use
+`--recursive` for nested directories, including directories created during the watch.
+A missing directory operand must end in a platform path separator (for example
+`./output/`); otherwise it is treated as an explicitly named file. The operand
+kind is fixed at startup. File operands, including duplicates, retain their
+existing behavior.
+
+Use repeatable `--exclude <path>` options with watch mode. Rules are literal,
+case-sensitive names, not globs: a basename such as `node_modules` matches at
+any depth; a slash-separated rule such as `src/generated` matches that exact
+path relative to each root (use forward slashes on every OS). Matching
+directories are pruned. No paths are silently excluded; an explicitly named
+file or root is not filtered. Write output logs outside watched roots.
+
+Directory roots establish a quiet baseline on their first scan. Existing files
+do not emit records unless `--initial` is supplied. Changes during the initial
+scan can be absorbed into the baseline; it is not an atomic snapshot. Directory
+child paths are normalized using native path separators, relative to the
+working directory for relative roots and absolute for absolute roots. Explicit
+file operands retain their original spelling. Overlapping roots can produce
+independent observations; ordering between file and directory engines is not
+guaranteed.
+
+A new directory child emits `created` with count 0; existing children start
+at count 0 (even when initial output is suppressed). Deletion removes the
+child's history to bound memory, so a later appearance emits `created` again.
+Missing/inaccessible directories emit diagnostic records on first observation
+or error-code change, with count 0; they are retried. A successful directory
+scan clears its diagnostic state silently. Descendants of inaccessible paths
+retain their last known metadata until they can be observed again, rather
+than reporting false deletions. Nonregular discovered entries, including
+symlinks and junctions, are skipped.
+
+Directory trees use the same metadata comparison and output schema as explicit
+file watches. Native notifications trigger scans, with periodic reconciliation
+every second as a fallback. The directory engine limits native watches to 256
+per invocation, polls beyond that cap, and yields between bounded scan batches.
+Memory scales with currently observed files/directories, not the number of
+notifications or deleted paths; scans pause under output backpressure.
+Very large or slow trees may take longer than the polling interval to scan.
+Symlink checks are best effort on a changing filesystem, not a security sandbox.
+
+The Node API retains existing file-only behavior unless requested:
+`watchFiles(root, { directories: true, recursive: true, exclude: ['.git', 'node_modules'], initial: false })`.
+The options `recursive: true`, `initial: true`, or a nonempty `exclude` array
+also enable directory monitoring unless explicitly disabled (a contradictory
+configuration is invalid). All other watch options and cancellation remain
+supported. Directory-specific options are not accepted in finite modes.
+
+Fileage observes metadata, not file-content diffs, authenticated process
+attribution or a complete write audit. Rename may appear as deletion plus
+creation, and transient changes between observations can be missed.
+
 ### Streaming JSON
 
 `fileage --watch --json -- "app log" worker.log` writes one JSON object per line (NDJSON) to stdout. Scripts and AI agents can read each line as it arrives, even if some files are missing. For example, this pipeline selects size changes as a tab-separated stream:
@@ -325,7 +386,7 @@ Example event:
 {"path":"app log","event":"changed","observedAt":"2026-12-19T12:00:02.100Z","modifiedAt":"2026-12-19T12:00:02.080Z","sizeBytes":120,"previousSizeBytes":100,"sizeDeltaBytes":20,"eventCount":1,"error":null}
 ```
 
-Every line has all nine fields. `path` is the original operand and `event` is one of the values below. `observedAt` is the UTC observation time. `modifiedAt` is the target's UTC modification time, formatted with millisecond precision. Sizes are JSON numbers in bytes. The signed delta equals current minus previous size. Values beyond JavaScript's safe integer range may be rounded in JSON.
+Every line has all nine fields. `path` is the original file operand or a discovered directory path as described above; `event` is one of the values below. `observedAt` is the UTC observation time. `modifiedAt` is the target's UTC modification time, formatted with millisecond precision. Sizes are JSON numbers in bytes. The signed delta equals current minus previous size. Values beyond JavaScript's safe integer range may be rounded in JSON.
 
 | Event | Meaning | Current mtime and size | Previous size and delta | Error |
 | --- | --- | --- | --- | --- |
@@ -338,11 +399,11 @@ Every line has all nine fields. `path` is the original operand and `event` is on
 | `error` | Metadata lookup failed for another reason, or target is nonregular | Both null | Previous size if directly preceding observation was present, null delta | Structured |
 | `recovered` | Regular file is observable directly after an error | Current | Both null | null |
 
-Structured errors have the same `code` and `message` fields and codes as one-shot JSON. A dangling symlink counts as an absent target. Each operand gets its first record in argument order, including duplicates. Its `eventCount` starts at 0 and increments for each subsequent emitted observation. Identical operands have independent histories and share the same path label. An unchanged observation or repeated error code produces no line.
+Structured errors have the same `code` and `message` fields and codes as one-shot JSON. A dangling symlink counts as an absent target. Explicit file operands get their first records in argument order, including duplicates. Its `eventCount` starts at 0 and increments for each subsequent emitted observation. Identical operands have independent histories and share the same path label. An unchanged observation or repeated error code produces no line.
 
 ### Timing, recovery and exit codes
 
-Fileage watches parent directories for low-latency hints and rechecks metadata once per second, including after a missing parent or native watcher failure. Symlinks follow the target. The filesystem determines the available timestamp precision and reliability of file identity. Fileage compares available nanosecond mtime and device/inode values before formatting output. A same-size overwrite can be visible through mtime alone. If the identity is indistinguishable and size and mtime match, a change may be invisible.
+Fileage watches parent directories for low-latency hints and rechecks metadata once per second, including after a missing parent or native watcher failure. Explicit file symlinks follow the target; discovered directory entries do not. The filesystem determines the available timestamp precision and reliability of file identity. Fileage compares available nanosecond mtime and device/inode values before formatting output. A same-size overwrite can be visible through mtime alone. If the identity is indistinguishable and size and mtime match, a change may be invisible.
 
 Native notifications can be merged or missed, especially on network or virtual filesystems. A rotation can appear as a replacement or as deletion followed by recreation, depending on which states fileage observes. When output is slow, fileage pauses emission and keeps at most one pending check per operand. This coalescing can suppress intermediate transitions. The count measures emitted observations and cannot tell you how many writes occurred or whether a process is actively writing.
 
