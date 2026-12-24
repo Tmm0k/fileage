@@ -15,10 +15,21 @@ function excluded(relative, rules) {
   return rules.some(rule => rule.includes('/') ? parts.join('/') === rule : parts.at(-1) === rule);
 }
 
+// On POSIX the kernel must traverse an intermediate component before "..".
+// Normalizing first can skip a missing component or walk the wrong symlink parent.
+function directoryRoot(root) {
+  if (process.platform !== 'win32' && root.split('/').includes('..')) {
+    const base = root.replace(/\/+$/, '');
+    const absolute = path.isAbsolute(base) ? base : process.cwd() + '/' + base;
+    return { absolute, labelBase: base, realpath: fs.realpathSync.native };
+  }
+  return { absolute: path.resolve(root), realpath: fs.realpathSync };
+}
+
 function directoryOperand(operand) {
   const trailingSeparator = operand.endsWith(path.sep) || (process.platform === 'win32' && operand.endsWith('/'));
   try {
-    const stat = fs.lstatSync(path.resolve(operand));
+    const stat = fs.lstatSync(directoryRoot(operand).absolute);
     return stat.isDirectory() || trailingSeparator;
   } catch {
     return trailingSeparator;
@@ -30,7 +41,7 @@ function directoryMonitor(roots, onRecord, {
   watch = fs.watch, maxWatchers = 256, onReady, onError,
 } = {}) {
   const states = roots.map(root => ({
-    root, absolute: path.resolve(root), files: new Map(), errors: new Map(), baseline: true,
+    root, ...directoryRoot(root), files: new Map(), errors: new Map(), baseline: true,
   }));
   const watchers = new Map();
   const failedWatches = new Map();
@@ -125,7 +136,8 @@ function directoryMonitor(roots, onRecord, {
   }
 
   function label(state, relative) {
-    return relative ? path.join(state.root, relative) : state.root;
+    if (!relative) return state.root;
+    return state.labelBase ? state.labelBase + '/' + relative : path.join(state.root, relative);
   }
 
   function diagnostic(state, relative, error) {
@@ -139,12 +151,14 @@ function directoryMonitor(roots, onRecord, {
   }
 
   function* scanRoot(state) {
+    // Child names come from directory entries and are already root-relative.
+    const prefix = state.absolute.endsWith(path.sep) ? state.absolute : state.absolute + path.sep;
     const dirs = [{ relative: '' }];
     const inaccessible = new Set();
     let canonicalRoot;
     for (let index = 0; index < dirs.length; index++) {
       const { relative, identity } = dirs[index];
-      const absolute = path.join(state.absolute, relative);
+      const absolute = relative ? prefix + relative : state.absolute;
       try {
         const stat = fs.lstatSync(absolute, { bigint: true });
         if (!stat.isDirectory()) {
@@ -156,7 +170,7 @@ function directoryMonitor(roots, onRecord, {
           request();
           continue;
         }
-        const canonical = fs.realpathSync(absolute);
+        const canonical = state.realpath(absolute);
         if (!relative) canonicalRoot = canonical;
         // A queued directory may have been moved or had an ancestor replaced
         // by a symlink since discovery. Do not walk an aliased subtree.
@@ -169,7 +183,7 @@ function directoryMonitor(roots, onRecord, {
           function stillCurrent() {
             const current = fs.lstatSync(absolute, { bigint: true });
             return current.isDirectory() && current.dev === stat.dev && current.ino === stat.ino &&
-              fs.realpathSync(absolute) === canonical;
+              state.realpath(absolute) === canonical;
           }
           for (;;) {
             // A paused/yielded scan may hold a handle to a directory that was
@@ -189,7 +203,7 @@ function directoryMonitor(roots, onRecord, {
             }
             const child = path.join(relative, entry.name);
             if (excluded(child, exclude)) { yield; continue; }
-            const full = path.join(state.absolute, child);
+            const full = prefix + child;
             let metadata;
             try {
               const stats = fs.lstatSync(full, { bigint: true });

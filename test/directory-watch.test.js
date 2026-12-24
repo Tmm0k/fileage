@@ -466,3 +466,52 @@ test('CLI delivers watcher hints without polling for files, directories and mixe
     }
   }
 });
+
+test('POSIX directory operands resolve links before parent segments in API and CLI',
+  { skip: process.platform === 'win32', timeout: 10000 }, async t => {
+    const root = fixture(t);
+    fs.mkdirSync(join(root, 'real', 'child'), { recursive: true });
+    fs.mkdirSync(join(root, 'real', 'target', 'nested'), { recursive: true });
+    fs.mkdirSync(join(root, 'target'));
+    fs.writeFileSync(join(root, 'target', 'wrong'), 'decoy');
+    fs.writeFileSync(join(root, 'real', 'target', 'nested', 'right'), 'abc');
+    fs.symlinkSync('real/child', join(root, 'alias'));
+    const operand = 'alias/../target';
+    const absolute = root + '/' + operand;
+    const events = watchFiles(absolute, { recursive: true, initial: true, intervalMs: 50 });
+    cleanups.get(t).push(() => events.return());
+    const { value } = await events.next();
+    assert.equal(value.path, absolute + '/nested/right');
+    assert.equal(fs.readFileSync(value.path, 'utf8'), 'abc');
+    fs.appendFileSync(value.path, '!');
+    assert.equal((await events.next()).value.sizeDeltaBytes, 1);
+
+    const child = spawn(process.execPath, [cli, '--watch', '--recursive', '--initial', '--json', operand],
+      { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+    const closed = once(child, 'close');
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+    try {
+      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+      const { value: line } = await lines.next();
+      assert.equal(JSON.parse(line).path, operand + '/nested/right');
+    } finally {
+      clearTimeout(timer);
+      child.kill('SIGKILL');
+      await closed;
+    }
+  });
+
+test('missing POSIX parent components are retried without opening a lexical sibling',
+  { skip: process.platform === 'win32', timeout: 10000 }, async t => {
+    const root = fixture(t);
+    fs.mkdirSync(join(root, 'target'));
+    fs.writeFileSync(join(root, 'target', 'item'), 'abc');
+    const operand = root + '/pending/../target/';
+    const events = watchFiles(operand, { directories: true, initial: true, intervalMs: 50 });
+    cleanups.get(t).push(() => events.return());
+    assert.equal((await events.next()).value.event, 'missing');
+    fs.mkdirSync(join(root, 'pending'));
+    const { value } = await events.next();
+    assert.equal(value.event, 'created');
+    assert.equal(value.path, operand + 'item');
+  });

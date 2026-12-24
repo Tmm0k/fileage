@@ -339,9 +339,12 @@ monitoring-ready message to stderr after the first scan (including empty roots);
 stdout remains exclusively event records. Changes during the initial
 scan can be absorbed into the baseline; it is not an atomic snapshot. Directory
 child paths are normalized using native path separators, relative to the
-working directory for relative roots and absolute for absolute roots. Explicit
-file operands retain their original spelling. Overlapping roots can produce
-independent observations; ordering between file and directory engines is not
+working directory for relative roots and absolute for absolute roots. On POSIX,
+directory roots containing `..` retain those segments in child paths so the
+filesystem resolves intervening symlinks and checks missing components in order.
+For example, `alias/../target` can refer to a different directory than `target`.
+Explicit file operands retain their original spelling. Overlapping roots can
+produce independent observations; ordering between file and directory engines is not
 guaranteed.
 
 A new directory child emits `created` with count 0; existing children start
