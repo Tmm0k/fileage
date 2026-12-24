@@ -266,3 +266,152 @@ test('inaccessible subtree retains previous file observations until recovery', {
   fs.appendFileSync(file, 'd');
   assert.equal((await tree.find(r => r.path === file && r.event === 'changed')).sizeDeltaBytes, 1);
 });
+
+test('empty directory reports baseline readiness on stderr without polluting NDJSON', { timeout: 12000 }, async t => {
+  const root = fixture(t);
+  const child = spawn(process.execPath, [cli, '--watch', '--recursive', '--json', '.'],
+    { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] });
+  const closed = once(child, 'close');
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  async function until(predicate) {
+    const deadline = Date.now() + 5000;
+    while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(predicate(), JSON.stringify({ stdout, stderr }));
+  }
+  try {
+    await until(() => stderr.includes('monitoring ready (1 directory root, recursive)'));
+    assert.equal(stdout, '');
+    fs.writeFileSync(join(root, 'new.txt'), 'hello');
+    await until(() => stdout.includes('\n'));
+    const record = JSON.parse(stdout.trim());
+    assert.equal(record.event, 'created');
+    assert.equal(record.path, 'new.txt');
+  } finally {
+    child.kill('SIGTERM');
+    if (process.platform === 'win32') await closed;
+    else assert.deepEqual(await closed, [143, null]);
+  }
+});
+
+test('native watcher errors reattach; unnamed notifications reconcile', { timeout: 12000 }, async t => {
+  const root = fixture(t);
+  const handles = [];
+  const tree = startTree(t, [root], {
+    pollMs: 100,
+    watch(absolute, notify) {
+      const handle = new EventEmitter();
+      handle.close = () => { handle.closed = true; handle.emit('close'); };
+      handles.push({ handle, notify });
+      return handle;
+    },
+  });
+  await tree.ready;
+  handles[0].handle.emit('error', new Error('native failure'));
+  const deadline = Date.now() + 1500;
+  while (handles.length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(handles.length, 2);
+  assert.equal(handles[0].handle.closed, true);
+  const file = join(root, 'new.txt');
+  fs.writeFileSync(file, 'x');
+  handles[1].notify('rename', null);
+  await tree.find(r => r.path === file && r.event === 'created');
+});
+
+test('paused scan does not sample a replaced directory through its stale handle', { timeout: 12000 }, async t => {
+  const parent = fixture(t);
+  const root = join(parent, 'project');
+  fs.mkdirSync(root);
+  const old = join(parent, 'old');
+  for (let i = 0; i < 80; i++) fs.writeFileSync(join(root, `file-${i}`), 'old');
+  const records = [];
+  let first;
+  const firstRecord = new Promise(resolve => { first = resolve; });
+  let paused = false;
+  const engine = directoryMonitor([root], record => {
+    records.push(record);
+    if (!paused) { paused = true; first(); return false; }
+  }, { initial: true, recursive: true, pollMs: 50, watch() { throw new Error('poll only'); } });
+  cleanups.get(t).push(engine.stop);
+  await firstRecord;
+  try { fs.renameSync(root, old); }
+  catch (error) {
+    if (process.platform === 'win32' && ['EACCES', 'EPERM', 'EBUSY'].includes(error.code)) {
+      t.skip('Host forbids renaming an open directory');
+      return;
+    }
+    throw error;
+  }
+  fs.mkdirSync(root);
+  for (let i = 0; i < 80; i++) fs.writeFileSync(join(root, `file-${i}`), 'replacement');
+  engine.resume();
+  const deadline = Date.now() + 5000;
+  while (records.filter(r => r.sizeBytes === 11).length < 80 && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  assert.equal(records.filter(r => r.sizeBytes === 11).length, 80);
+  assert.equal(records.filter(r => r.sizeBytes === 3).length, 1);
+  assert.ok(records.filter(r => r.sizeBytes === 11).every(r => r.event === 'created' || r.event === 'replaced'));
+});
+
+test('large tree reconciles beyond the native cap and closes all handles', { timeout: 20000 }, async t => {
+  const root = fixture(t);
+  for (let i = 0; i < 275; i++) {
+    const dir = join(root, String(i));
+    fs.mkdirSync(dir);
+    for (let j = 0; j < 4; j++) fs.writeFileSync(join(dir, String(j)), 'x');
+  }
+  const handles = [];
+  const tree = startTree(t, [root], {
+    recursive: true,
+    initial: true,
+    watch() {
+      const handle = new EventEmitter();
+      handle.close = () => { handle.closed = true; handle.emit('close'); };
+      handles.push(handle);
+      return handle;
+    },
+  });
+  await tree.ready;
+  assert.equal(tree.records.length, 1100);
+  assert.equal(handles.length, 256);
+  fs.appendFileSync(join(root, '274', '0'), 'yy');
+  await tree.find(r => r.path === join(root, '274', '0') && r.sizeDeltaBytes === 2);
+  tree.engine.stop();
+  assert.ok(handles.every(handle => handle.closed));
+});
+
+test('continuous native hints coalesce and excluded hints do not force scans', { timeout: 10000 }, async t => {
+  const root = fixture(t);
+  fs.mkdirSync(join(root, 'node_modules'));
+  let notify;
+  let scans = 0;
+  const original = fs.opendirSync;
+  fs.opendirSync = function (...args) {
+    if (args[0] === root) scans++;
+    return original.apply(this, args);
+  };
+  t.after(() => { fs.opendirSync = original; });
+  const tree = startTree(t, [root], {
+    recursive: true, exclude: ['node_modules'], pollMs: 3000,
+    watch(absolute, cb) {
+      notify = cb;
+      const handle = new EventEmitter();
+      handle.close = () => handle.emit('close');
+      return handle;
+    },
+  });
+  await tree.ready;
+  for (let i = 0; i < 100; i++) notify('change', 'node_modules');
+  await new Promise(resolve => setTimeout(resolve, 120));
+  assert.equal(scans, 1);
+  const timer = setInterval(() => notify('change', null), 1);
+  try {
+    fs.writeFileSync(join(root, 'visible.txt'), 'x');
+    await tree.find(r => r.event === 'created');
+    await new Promise(resolve => setTimeout(resolve, 250));
+    assert.ok(scans >= 2 && scans <= 10, `unexpected scan count: ${scans}`);
+  } finally { clearInterval(timer); }
+});

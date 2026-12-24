@@ -14,7 +14,7 @@ Check file modification age, monitor changes, or wait for quiet.
 
 Modes:
   (default)         Show time since the last modification timestamp.
-  --watch           Monitor changes continuously (Ctrl+C to stop).
+  --watch           Monitor files or directories (Ctrl+C to stop).
   --active          Check for activity during an observation window.
   --wait            Wait until all requested files are quiet together.
 
@@ -36,6 +36,7 @@ Examples:
   fileage report.csv app.log
   fileage --json report.csv
   fileage --watch app.log
+  fileage --watch ./output/
   fileage --watch --recursive --exclude node_modules --exclude .git .
   fileage --active --duration 10000 app.log
   fileage --wait --quiet 3000 report.csv
@@ -46,6 +47,8 @@ Notes:
   For --active, interval <= duration. For --wait, interval <= quiet < timeout.
   The default interval shortens to fit shorter windows.
   --wait allows missing files to appear before the timeout.
+  Directory snapshots are quiet unless --initial; readiness goes to stderr.
+  Use a trailing separator for a directory that does not exist yet.
   Observed changes do not prove a process is still writing.
   Quiet does not guarantee that a file is complete or unlocked.
 

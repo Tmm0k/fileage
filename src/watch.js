@@ -37,7 +37,11 @@ function runWatch(paths, json, options) {
   const output = process.platform === 'win32' && !process.stdout.isTTY
     ? fs.createWriteStream(null, { fd: 1, autoClose: false })
     : process.stdout;
-  const stop = monitor(paths, json, output, { ...options, directories: true, onError: fail }, fail);
+  const stop = monitor(paths, json, output, {
+    ...options, directories: true, onError: fail,
+    onDirectoryReady: count => console.error(
+      `fileage: monitoring ready (${count} directory root${count === 1 ? '' : 's'}, ${options.recursive ? 'recursive' : 'non-recursive'})`),
+  }, fail);
   let stopped = false;
 
   function finish(code) {

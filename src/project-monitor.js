@@ -15,7 +15,10 @@ module.exports = function projectMonitor(paths, onRecord, options = {}) {
   const engines = [];
   let remaining = Number(files.length > 0) + 1;
   function ready() {
-    if (--remaining === 0) options.onReady?.();
+    if (--remaining === 0) {
+      options.onReady?.();
+      options.onDirectoryReady?.(roots.length);
+    }
   }
   function deliver(record, index) {
     const accepted = onRecord(record, index);

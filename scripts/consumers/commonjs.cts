@@ -15,3 +15,9 @@ const events: AsyncIterableIterator<api.WatchEvent> = api.watchFiles(paths, { si
 api.waitForQuiet(paths, { timeoutMs: '5000' });
 // @ts-expect-error Only watch, activity and wait accept asynchronous options.
 api.getFileAge(paths, { signal });
+
+const directoryEvents: AsyncIterableIterator<api.WatchEvent> = api.watchFiles('.', {
+  directories: true, recursive: true, exclude: ['node_modules'], initial: false, signal
+});
+// @ts-expect-error Exclusions are literal strings.
+api.watchFiles('.', { exclude: [42] });

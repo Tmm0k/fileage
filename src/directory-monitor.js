@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { performance } = require('node:perf_hooks');
 const observe = require('./observation');
 const { describeError } = require('./metadata');
 
@@ -32,9 +33,14 @@ function directoryMonitor(roots, onRecord, {
     root, absolute: path.resolve(root), files: new Map(), errors: new Map(), baseline: true,
   }));
   const watchers = new Map();
+  const failedWatches = new Map();
   let generation = 0;
   let scan;
   let immediate;
+  let delayed;
+  let nextScanAt = 0;
+  let scanStartedAt = 0;
+  let batch = 0;
   let paused = false;
   let stopped = false;
   let dirty = true;
@@ -47,7 +53,13 @@ function directoryMonitor(roots, onRecord, {
   }
 
   function schedule() {
-    if (!stopped && !paused && !immediate && (scan || dirty)) immediate = setImmediate(step);
+    if (stopped || paused || immediate || delayed || (!scan && !dirty)) return;
+    const delay = scan ? 0 : nextScanAt - performance.now();
+    if (delay > 0) {
+      delayed = setTimeout(() => { delayed = null; schedule(); }, Math.ceil(delay));
+    } else {
+      immediate = setImmediate(step);
+    }
   }
 
   function detach(key, entry) {
@@ -65,18 +77,50 @@ function directoryMonitor(roots, onRecord, {
       }
       detach(absolute, existing);
     }
+    const failed = failedWatches.get(absolute);
+    if (failed?.identity === identity) {
+      failed.generation = generation;
+      if (performance.now() < failed.retryAt) return;
+    }
     if (watchers.size >= maxWatchers) return;
+    function backoff() {
+      failedWatches.set(absolute, {
+        identity, generation,
+        retryAt: performance.now() + Math.min(5000, Math.max(250, pollMs * 5)),
+      });
+    }
     try {
       // Notifications are hints only; reconciliation is independent of filenames.
-      const handle = watch(absolute, request);
+      const handle = watch(absolute, (event, filename) => {
+        failedWatches.delete(absolute);
+        // Only discard a named hint when every applicable root filters it.
+        // Unnamed/ambiguous hints still request reconciliation.
+        if (typeof filename === 'string' && filename && !path.isAbsolute(filename)) {
+          const affected = path.resolve(absolute, filename);
+          const applicable = states.filter(state => {
+            const relative = path.relative(state.absolute, affected);
+            return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+          });
+          if (applicable.length && applicable.every(state => {
+            const parts = path.relative(state.absolute, affected).split(path.sep);
+            return parts.some((_, i) => excluded(parts.slice(0, i + 1).join(path.sep), exclude));
+          })) return;
+        }
+        request();
+      });
       const entry = { handle, identity, generation };
       watchers.set(absolute, entry);
       handle.once('close', () => {
         if (watchers.get(absolute) === entry) watchers.delete(absolute);
       });
-      handle.on('error', () => detach(absolute, entry));
+      handle.on('error', () => {
+        if (watchers.get(absolute) !== entry) return;
+        backoff();
+        detach(absolute, entry);
+      });
     } catch {
       // Polling covers unavailable native watches and the watcher cap.
+      backoff();
     }
   }
 
@@ -95,16 +139,21 @@ function directoryMonitor(roots, onRecord, {
   }
 
   function* scanRoot(state) {
-    const dirs = [''];
+    const dirs = [{ relative: '' }];
     const inaccessible = new Set();
     let canonicalRoot;
     for (let index = 0; index < dirs.length; index++) {
-      const relative = dirs[index];
+      const { relative, identity } = dirs[index];
       const absolute = path.join(state.absolute, relative);
       try {
         const stat = fs.lstatSync(absolute, { bigint: true });
         if (!stat.isDirectory()) {
           if (!relative) yield diagnostic(state, relative, { code: 'NOT_REGULAR_FILE', message: 'expected a non-symlink directory' });
+          continue;
+        }
+        if (identity && identity !== stat.dev + ':' + stat.ino) {
+          inaccessible.add(relative);
+          request();
           continue;
         }
         const canonical = fs.realpathSync(absolute);
@@ -116,14 +165,35 @@ function directoryMonitor(roots, onRecord, {
         // Use a bounded directory read buffer. Close handles on cancellation too.
         const dir = fs.opendirSync(absolute);
         try {
-          for (let entry; (entry = dir.readSync()) !== null;) {
+          let verifiedBatch = -1;
+          function stillCurrent() {
+            const current = fs.lstatSync(absolute, { bigint: true });
+            return current.isDirectory() && current.dev === stat.dev && current.ino === stat.ino &&
+              fs.realpathSync(absolute) === canonical;
+          }
+          for (;;) {
+            // A paused/yielded scan may hold a handle to a directory that was
+            // renamed or replaced. Avoid sampling children via its new path.
+            if (verifiedBatch !== batch) {
+              verifiedBatch = batch;
+              if (!stillCurrent()) {
+                inaccessible.add(relative);
+                request();
+                break;
+              }
+            }
+            const entry = dir.readSync();
+            if (!entry) {
+              if (!stillCurrent()) { inaccessible.add(relative); request(); }
+              break;
+            }
             const child = path.join(relative, entry.name);
             if (excluded(child, exclude)) { yield; continue; }
             const full = path.join(state.absolute, child);
             let metadata;
             try {
               const stats = fs.lstatSync(full, { bigint: true });
-              if (stats.isDirectory() && recursive) dirs.push(child);
+              if (stats.isDirectory() && recursive) dirs.push({ relative: child, identity: stats.dev + ':' + stats.ino });
               if (stats.isFile()) metadata = { stats };
             } catch (error) {
               if (!missing(error)) {
@@ -144,6 +214,10 @@ function directoryMonitor(roots, onRecord, {
             }
             yield;
           }
+        } catch (error) {
+          inaccessible.add(relative);
+          if (missing(error)) request();
+          else yield diagnostic(state, relative, describeError(error, absolute));
         } finally { dir.closeSync(); }
       } catch (error) {
         if (!missing(error)) inaccessible.add(relative);
@@ -178,6 +252,10 @@ function directoryMonitor(roots, onRecord, {
       if (watcher.generation !== generation) detach(key, watcher);
       yield;
     }
+    for (const [key, failed] of failedWatches) {
+      if (failed.generation !== generation && !watchers.has(key)) failedWatches.delete(key);
+      yield;
+    }
   }
 
   function step() {
@@ -185,13 +263,19 @@ function directoryMonitor(roots, onRecord, {
     try {
       if (!scan) {
         dirty = false;
+        scanStartedAt = performance.now();
         scan = reconcile();
       }
       // Yield regularly even while traversing large, unchanged trees.
+      batch++;
       for (let i = 0; i < 64 && !stopped && !paused; i++) {
         const next = scan.next();
         if (next.done) {
           scan = undefined;
+          // Bound rescan pressure during sustained native hints. For large
+          // trees allow a cooldown proportional to the cost of the last pass.
+          const now = performance.now();
+          nextScanAt = now + Math.min(pollMs, Math.max(50, now - scanStartedAt));
           if (!ready) { ready = true; onReady?.(); }
           break;
         }
@@ -208,7 +292,8 @@ function directoryMonitor(roots, onRecord, {
   function pause() {
     paused = true;
     clearImmediate(immediate);
-    immediate = null;
+    clearTimeout(delayed);
+    immediate = delayed = null;
   }
 
   function resume() {
@@ -221,8 +306,10 @@ function directoryMonitor(roots, onRecord, {
     stopped = true;
     clearInterval(interval);
     clearImmediate(immediate);
+    clearTimeout(delayed);
     scan?.return();
     for (const [key, watcher] of watchers) detach(key, watcher);
+    failedWatches.clear();
     for (const state of states) { state.files.clear(); state.errors.clear(); }
   }
 

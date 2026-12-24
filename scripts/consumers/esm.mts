@@ -23,3 +23,10 @@ await events.return();
 watchFiles('sample.txt', { durationMs: 500 });
 // @ts-expect-error An unsuccessful query has no age.
 if (age.status === 'error') age.ageMs.toFixed();
+
+const directoryEvents = watchFiles('.', {
+  directories: true, recursive: true, exclude: ['.git'], initial: false
+});
+await directoryEvents.return();
+// @ts-expect-error Recursive must be boolean.
+watchFiles('.', { recursive: 'yes' });
