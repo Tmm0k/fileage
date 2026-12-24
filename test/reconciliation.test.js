@@ -1,0 +1,191 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { EventEmitter } = require('node:events');
+const { directoryMonitor } = require('../src/directory-monitor');
+
+// Advance only the requested timer or work queue. Real filesystem observations
+// are independent of host notification order and timer resolution.
+function project(t, count = 2, maxWatchers = 256, onRecord = () => {}) {
+  const root = fs.mkdtempSync(join(tmpdir(), 'fileage-reconcile-'));
+  const dirs = Array.from({ length: count }, (_, i) => join(root, String(i)));
+  for (const dir of dirs) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(join(dir, 'file'), 'a');
+  }
+  const jobs = new Map();
+  let time = 0;
+  let tick;
+  function enqueue(callback, ms = 0) {
+    jobs.set(callback, ms);
+    return callback;
+  }
+  function drain() {
+    let steps = 0;
+    while (jobs.size) {
+      assert.ok(++steps < 10000, 'reconciliation failed to settle');
+      const [callback, ms] = jobs.entries().next().value;
+      jobs.delete(callback);
+      time += ms;
+      callback();
+    }
+  }
+  const callbacks = new Map();
+  const records = [];
+  const opened = [];
+  const original = fs.opendirSync;
+  fs.opendirSync = (path, ...args) => {
+    opened.push(path);
+    return original(path, ...args);
+  };
+  const engine = directoryMonitor([root], record => {
+    records.push(record);
+    onRecord(record);
+  }, {
+    recursive: true, maxWatchers, now: () => time,
+    clock: {
+      setInterval(fn) { tick = fn; return fn; },
+      clearInterval() { tick = null; },
+      setImmediate: enqueue, setTimeout: enqueue,
+      clearImmediate: key => jobs.delete(key), clearTimeout: key => jobs.delete(key),
+    },
+    watch(path, callback) {
+      callbacks.set(path, callback);
+      const handle = new EventEmitter();
+      handle.close = () => { callbacks.delete(path); handle.emit('close'); };
+      return handle;
+    },
+  });
+  t.after(() => {
+    fs.opendirSync = original;
+    engine.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+    assert.equal(jobs.size, 0);
+    assert.equal(callbacks.size, 0);
+    assert.equal(tick, null);
+  });
+  drain();
+  opened.length = 0;
+  function poll() { time += 1000; tick(); drain(); }
+  return { root, dirs, callbacks, opened, records, engine, drain, poll };
+}
+
+test('coalesces repeated named hints locally and escalates unknown names', t => {
+  const { dirs, root, callbacks, opened, records, drain } = project(t);
+  fs.appendFileSync(join(dirs[0], 'file'), 'b');
+  for (let i = 0; i < 100; i++) callbacks.get(dirs[0])('change', 'file');
+  drain();
+  assert.deepEqual(opened, [dirs[0]]);
+  assert.deepEqual(records.map(r => r.sizeDeltaBytes), [1]);
+  fs.unlinkSync(join(dirs[1], 'file'));
+  callbacks.get(root)('rename', null);
+  drain();
+  assert.ok(opened.includes(dirs[1]));
+  assert.equal(records.at(-1).event, 'deleted');
+});
+
+test('a full queue escalates to include uncovered siblings', t => {
+  const { dirs, callbacks, opened, records, drain } = project(t, 256);
+  const other = dirs.find(dir => !callbacks.has(dir));
+  fs.appendFileSync(join(other, 'file'), 'x');
+  for (const notify of callbacks.values()) notify('change', 'file');
+  drain();
+  assert.ok(opened.includes(other));
+  assert.deepEqual(records.map(r => r.path), [join(other, 'file')]);
+});
+
+test('idle audits recover missed changes and skip covered file reads between audits', t => {
+  const { dirs, poll, records, opened } = project(t);
+  poll();
+  poll();
+  fs.appendFileSync(join(dirs[0], 'file'), 'b');
+  poll();
+  assert.equal(records.length, 0);
+  poll();
+  assert.deepEqual(records.map(r => r.event), ['changed']);
+  assert.deepEqual(opened, []);
+  for (let i = 4; i < 30; i++) poll();
+  assert.ok(opened.includes(dirs[0]));
+});
+
+test('uncovered paths are sampled each tick despite pending hints and pause', t => {
+  const { root, dirs, callbacks, records, engine, poll, drain } = project(t, 2, 1);
+  const file = join(dirs[0], 'file');
+  for (let i = 1; i <= 5; i++) {
+    engine.pause();
+    fs.appendFileSync(file, 'x');
+    callbacks.get(root)('change', 'other');
+    poll();
+    assert.equal(records.length, i - 1);
+    engine.resume();
+    drain();
+    assert.equal(records.length, i);
+  }
+});
+
+test('targeted discovery expands for a new subtree and polling detects root replacement', t => {
+  const { root, dirs, callbacks, records, drain, poll } = project(t);
+  const nested = join(dirs[0], 'new');
+  fs.mkdirSync(nested);
+  fs.writeFileSync(join(nested, 'item'), 'x');
+  callbacks.get(dirs[0])('rename', 'new');
+  drain();
+  assert.deepEqual(records.map(r => r.event), ['created']);
+  const old = root + '-old';
+  fs.renameSync(root, old);
+  try {
+    fs.mkdirSync(root);
+    fs.writeFileSync(join(root, 'replacement'), 'x');
+    poll();
+    assert.ok(records.some(r => r.path === join(root, 'replacement') && r.event === 'created'));
+    assert.equal(records.filter(r => r.event === 'deleted').length, 3);
+    assert.equal(callbacks.size, 1);
+  } finally {
+    fs.rmSync(old, { recursive: true, force: true });
+  }
+});
+
+test('a hint and a tick in one turn can detect a second membership change', t => {
+  const { dirs, callbacks, poll, records } = project(t, 1, 256, record => {
+    if (record.event === 'changed') {
+      fs.unlinkSync(record.path);
+      // Force a distinct directory timestamp even on coarse filesystems.
+      fs.utimesSync(dirs[0], 1000, 1000);
+    }
+  });
+  fs.appendFileSync(join(dirs[0], 'file'), 'x');
+  callbacks.get(dirs[0])('change', 'file');
+  poll();
+  assert.deepEqual(records.map(r => r.event), ['changed', 'deleted']);
+  poll();
+  assert.equal(records.length, 2);
+});
+
+test('a paused polling sweep validates directory identity before reading more children', t => {
+  const { dirs, poll, records, engine, drain, opened } = project(t, 1, 0, () => {
+    if (records.length === 1) engine.pause();
+  });
+  const dir = dirs[0];
+  fs.writeFileSync(join(dir, 'other'), 'a');
+  fs.utimesSync(dir, 1000, 1000);
+  poll();
+  engine.resume();
+  drain();
+  records.length = 0;
+  opened.length = 0;
+  for (const name of ['file', 'other']) fs.appendFileSync(join(dir, name), 'x');
+  poll();
+  assert.equal(records.length, 1);
+  assert.deepEqual(opened, []);
+  fs.renameSync(dir, dir + '-old');
+  fs.mkdirSync(dir);
+  for (const name of ['file', 'other']) fs.writeFileSync(join(dir, name), 'xyz');
+  engine.resume();
+  drain();
+  assert.ok(opened.includes(dir));
+  assert.equal(records.filter(r => r.event === 'replaced').length, 2);
+});
