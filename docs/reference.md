@@ -364,8 +364,12 @@ and subtree changes can trigger a full scan. The engine limits native
 directory watches to 256 per invocation and retries failed watches after a
 cooldown.
 
-Every second by default, the engine checks directory metadata and samples
-files without native coverage. It audits covered files every one to four
+Every second by default, the engine checks directory metadata (including
+modification time, change time and mode) and samples files without native
+coverage. Checking change time helps discover new entries when tools
+restore directory modification timestamps. Cached directories are
+canonicalized before sampling their contents and after a yielded record
+or batch boundary; these checks are best effort on a changing filesystem. It audits covered files every one to four
 ticks and rebuilds the tree every 30 ticks, even if directory timestamps
 appear unchanged. Missed hints can therefore delay detection, especially
 for new entries on filesystems with coarse directory timestamps. A pending

@@ -217,7 +217,7 @@ function directoryMonitor(roots, onRecord, {
         attach(absolute, stat);
         const folder = {
           absolute, relative, canonical, identity: stat.dev + ':' + stat.ino,
-          mtimeNs: stat.mtimeNs, mode: stat.mode, files: new Map(), children: new Map(),
+          mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, mode: stat.mode, files: new Map(), children: new Map(),
         };
         // Use a bounded directory read buffer. Close handles on cancellation too.
         const dir = fs.opendirSync(absolute);
@@ -324,12 +324,17 @@ function directoryMonitor(roots, onRecord, {
       const { absolute, identity } = folder;
       const stat = fs.lstatSync(absolute, { bigint: true });
       if (!stat.isDirectory() || stat.dev + ':' + stat.ino !== identity) return request();
-      if (stat.mtimeNs !== folder.mtimeNs || stat.mode !== folder.mode) {
+      if (stat.mtimeNs !== folder.mtimeNs || stat.ctimeNs !== folder.ctimeNs || stat.mode !== folder.mode) {
         yield* scanRoot(state, folder);
       } else {
         const uncovered = !watchers.has(absolute);
-        if (uncovered) attach(absolute, stat);
         if (audit || uncovered) {
+          // lstat on the final component cannot detect an ancestor that was
+          // replaced by a symlink to the same inode after that ancestor's
+          // sweep. Validate containment before attaching or reading children,
+          // including the first batch in every cached directory.
+          if (state.realpath(absolute) !== folder.canonical) return request();
+          if (uncovered) attach(absolute, stat);
           let verified = batch;
           for (const file of folder.files.values()) {
             if (verified !== batch) {
@@ -340,7 +345,11 @@ function directoryMonitor(roots, onRecord, {
             }
             const stats = fs.lstatSync(file.absolute, { bigint: true });
             if (!stats.isFile()) return request();
-            yield sample(file, stats);
+            const record = sample(file, stats);
+            // The consumer can pause or change the filesystem on delivery.
+            // Revalidate before sampling the next child even in this batch.
+            if (record) verified = -1;
+            yield record;
           }
         }
       }

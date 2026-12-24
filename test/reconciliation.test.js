@@ -189,3 +189,96 @@ test('a paused polling sweep validates directory identity before reading more ch
   assert.ok(opened.includes(dir));
   assert.equal(records.filter(r => r.event === 'replaced').length, 2);
 });
+
+test('polling catches new entries when a directory mtime is restored', async t => {
+  const { dirs, poll, records } = project(t, 1, 0);
+  const dir = dirs[0];
+  const old = new Date('2020-01-01T00:00:00Z');
+  fs.utimesSync(dir, old, old);
+  poll(); // Establish a stable, exactly reproducible directory stamp.
+  const before = fs.lstatSync(dir, { bigint: true });
+  await new Promise(resolve => setTimeout(resolve, 25));
+  const file = join(dir, 'new');
+  fs.writeFileSync(file, 'new');
+  fs.utimesSync(dir, old, old);
+  const after = fs.lstatSync(dir, { bigint: true });
+  assert.equal(after.mtimeNs, before.mtimeNs);
+  if (after.ctimeNs === before.ctimeNs) {
+    t.skip('Filesystem did not expose a directory change timestamp');
+    return;
+  }
+  poll();
+  assert.deepEqual(records.map(r => [r.path, r.event]), [[file, 'created']]);
+});
+
+test('polling does not sample a cached descendant through a replaced ancestor symlink', t => {
+  let trigger;
+  let outside;
+  let swapped = false;
+  const { root, dirs, poll, records } = project(t, 1, 0, record => {
+    if (record.path !== trigger || record.event !== 'changed' || swapped) return;
+    swapped = true;
+    fs.renameSync(dirs[0], outside);
+    fs.symlinkSync(outside, dirs[0], 'junction');
+    fs.appendFileSync(join(outside, 'nested', 'file'), 'outside');
+  });
+  const dir = dirs[0];
+  trigger = join(dir, 'file');
+  outside = root + '-outside';
+  const probe = root + '-link-probe';
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  try {
+    fs.symlinkSync(dir, probe, 'junction');
+    fs.rmSync(probe, { recursive: true, force: true });
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) throw error;
+    t.skip('Directory symlinks unavailable');
+    return;
+  }
+  const nested = join(dir, 'nested');
+  fs.mkdirSync(nested);
+  fs.writeFileSync(join(nested, 'file'), 'a');
+  poll();
+  records.length = 0;
+  fs.appendFileSync(trigger, 'x');
+  poll();
+  assert.equal(swapped, true);
+  assert.ok(!records.some(r => r.path === join(nested, 'file') && r.event === 'changed'),
+    JSON.stringify(records));
+  poll();
+  assert.ok(records.some(r => r.path === join(nested, 'file') && r.event === 'deleted'));
+});
+
+test('polling revalidates immediately after delivering an observation', t => {
+  let outside;
+  let swapped = false;
+  const { root, dirs, poll, records } = project(t, 1, 0, record => {
+    if (record.event !== 'changed' || swapped) return;
+    swapped = true;
+    fs.renameSync(dirs[0], outside);
+    fs.symlinkSync(outside, dirs[0], 'junction');
+    // Whichever file is next in cached order now resides outside the root.
+    for (const name of ['file', 'other']) fs.appendFileSync(join(outside, name), 'outside');
+  });
+  const dir = dirs[0];
+  outside = root + '-outside';
+  const probe = root + '-link-probe';
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  try {
+    fs.symlinkSync(dir, probe, 'junction');
+    fs.rmSync(probe, { recursive: true, force: true });
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) throw error;
+    t.skip('Directory symlinks unavailable');
+    return;
+  }
+  fs.writeFileSync(join(dir, 'other'), 'a');
+  poll();
+  records.length = 0;
+  for (const name of ['file', 'other']) fs.appendFileSync(join(dir, name), 'x');
+  poll();
+  assert.equal(swapped, true);
+  assert.equal(records.filter(r => r.event === 'changed').length, 1, JSON.stringify(records));
+  poll();
+  assert.equal(records.filter(r => r.event === 'deleted').length, 2);
+});

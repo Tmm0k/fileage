@@ -29,11 +29,14 @@ history, with only device, inode, modification nanoseconds and size from
 the last successful stat.
 
 A pending timer survives bursts and consumer pauses. Check membership
-stamps each tick, read uncovered files even if the parent appears unchanged,
+stamps (mtime, ctime and mode) each tick, read uncovered files even if the parent appears unchanged,
 and back off covered file audits through one, two and four ticks. Hints reset
 the audit interval. Every 30 ticks, rebuild even without a visible change.
 This bounds the number of ticks before rediscovery when directory timestamps
-are unreliable. A tick may be delayed by backpressure or an unfinished pass.
+are unreliable. A tick may be delayed by backpressure or an unfinished pass. Before reading cached
+file metadata, verify the directory canonical path, including the first
+batch and after yielding a record. This prevents observations from a cached
+subtree through a replaced ancestor symlink.
 
 ## Reproducing the isolated edit
 
@@ -72,3 +75,32 @@ still costs a read of all its direct entries. With ten files per directory,
 22,440 of 25,000 files have no native coverage. Polling them each second
 preserves same-size write detection where metadata permits, at a measurable
 idle CPU cost. Intermediate writes may coalesce.
+
+## Follow-up correctness review
+
+Three regression tests fail on 7fb95fd and pass after the review corrections:
+a newly created entry with restored parent mtime is discovered on the next
+poll; a cached descendant is not sampled through an ancestor replaced by a
+symlink during a sweep; and a same-batch consumer mutation is rechecked
+before reading the next child. On macOS arm64 (Node 22.14.0), the full suite
+passes 123 tests and installed tarball checks pass.
+
+A separate forced-polling probe on 25,000 files (2,500 directories) confirmed
+that targeted reconciliation still avoids directory opens on an isolated
+file edit. The extra canonical checks are intentional:
+
+| Revision | lstatSync | realpathSync | opendirSync | Observation ms |
+| --- | ---: | ---: | ---: | ---: |
+| 7fb95fd | 27,851 | 351 | 0 | 233 |
+| Review corrections | 27,852 | 2,852 | 0 | 322 |
+
+In an additional short, sequential forced-polling trial (12 seconds idle
+after readiness; one append at the end), average CPU relative to one
+logical core rose from 14.55% to 20.20%, while peak RSS was 125.4 and
+120.4 MiB respectively. Both builds reported the edit within one second
+(534 and 334 ms). This is a single short sandboxed trial, not equivalent
+to the earlier 62-second native/polling workloads. Native delivery in this
+environment returned EMFILE and was not independently benchmarked.
+The extra CPU cost is a trade-off for boundary correctness; a further
+profile on a non-sandboxed system is recommended before release. Do not
+remove the containment check to obtain a lower benchmark number.
