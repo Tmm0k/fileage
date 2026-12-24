@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
-const startMonitor = require('./monitor');
+const startMonitor = require('./project-monitor');
 
 function humanLine(record) {
   const { observedAt, path, event, modifiedAt, sizeBytes, sizeDeltaBytes, eventCount, error } = record;
@@ -31,13 +31,18 @@ function monitor(paths, json, output, options, onOutputError) {
   };
 }
 
-function runWatch(paths, json) {
+function runWatch(paths, json, { recursive, initial, exclude } = {}) {
   // Redirected stdout can write synchronously on Windows. Keep blocking writes
   // off the event loop so a stalled reader cannot prevent signal handling.
   const output = process.platform === 'win32' && !process.stdout.isTTY
     ? fs.createWriteStream(null, { fd: 1, autoClose: false })
     : process.stdout;
-  const stop = monitor(paths, json, output, undefined, fail);
+  const stop = monitor(paths, json, output, {
+    // The CLI's boolean "watch" flag must never replace the fs.watch factory.
+    recursive, initial, exclude, directories: true, onError: fail,
+    onDirectoryReady: count => console.error(
+      `fileage: monitoring ready (${count} directory root${count === 1 ? '' : 's'}, ${recursive ? 'recursive' : 'non-recursive'})`),
+  }, fail);
   let stopped = false;
 
   function finish(code) {

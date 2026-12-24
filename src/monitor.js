@@ -63,6 +63,12 @@ module.exports = function monitor(paths, onRecord, {
     schedule();
   }
 
+  function pause() {
+    paused = true;
+    clearImmediate(immediate);
+    immediate = null;
+  }
+
   function resume() {
     paused = false;
     schedule();
@@ -131,5 +137,5 @@ module.exports = function monitor(paths, onRecord, {
     schedule();
   }
 
-  return { stop, resume, finish, verify };
+  return { stop, pause, resume, finish, verify };
 };

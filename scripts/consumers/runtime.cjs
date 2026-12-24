@@ -27,6 +27,13 @@ async function consume() {
   } finally {
     await events.return();
   }
+  const directoryEvents = api.watchFiles('.', { directories: true, initial: true, exclude: ['node_modules'] });
+  try {
+    const { value } = await directoryEvents.next();
+    assert.equal(value.event, 'initial');
+  } finally {
+    await directoryEvents.return();
+  }
   assert.deepEqual(processState(), before);
 }
 

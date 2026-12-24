@@ -59,6 +59,18 @@ $ fileage --watch app.log
 2026-12-19T12:00:02.100Z "app.log" changed #1: mtime 2026-12-19T12:00:02.080Z, 120 B, previous 100 B, delta +20 B
 ```
 
+Watch a project's filesystem activity while Codex runs in another terminal:
+
+```sh
+fileage --watch --recursive --exclude .git --exclude node_modules --exclude .next ./city-compare-web
+```
+
+Watch only files directly inside a directory with `fileage --watch ./output/`.
+Existing directory files are quiet by default; add `--initial` to print their
+initial metadata. A monitoring-ready message appears on stderr after the first
+scan. Add `--json` to stream NDJSON (redirect logs outside the watched tree).
+These are observed file changes, not a record of an agent's commands, thoughts or writes.
+
 ### Detect activity
 
 Check for changes over a five-second window by default.

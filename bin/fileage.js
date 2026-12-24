@@ -2,7 +2,7 @@
 'use strict';
 
 const { query } = require('../src/age');
-const { normalizeOptions } = require('../src/options');
+const { normalizeOptions, validExclude } = require('../src/options');
 const { version } = require('../package.json');
 const formatAge = require('../src/format-age');
 
@@ -14,11 +14,14 @@ Check file modification age, monitor changes, or wait for quiet.
 
 Modes:
   (default)         Show time since the last modification timestamp.
-  --watch           Monitor changes continuously (Ctrl+C to stop).
+  --watch           Monitor files or directories (Ctrl+C to stop).
   --active          Check for activity during an observation window.
   --wait            Wait until all requested files are quiet together.
 
 Options:
+  --recursive       Watch nested directories (only with --watch).
+  --exclude <path>  Skip a basename or root-relative path; repeatable.
+  --initial         Emit initial directory file records (only with --watch).
   --json            Output machine-readable JSON (NDJSON for --watch).
   --duration <ms>   --active observation window (default: 5000).
   --interval <ms>   --active/--wait check interval (default: 250).
@@ -33,6 +36,8 @@ Examples:
   fileage report.csv app.log
   fileage --json report.csv
   fileage --watch app.log
+  fileage --watch ./output/
+  fileage --watch --recursive --exclude node_modules --exclude .git .
   fileage --active --duration 10000 app.log
   fileage --wait --quiet 3000 report.csv
 
@@ -42,6 +47,8 @@ Notes:
   For --active, interval <= duration. For --wait, interval <= quiet < timeout.
   The default interval shortens to fit shorter windows.
   --wait allows missing files to appear before the timeout.
+  Directory snapshots are quiet unless --initial; readiness goes to stderr.
+  Use a trailing separator for a directory that does not exist yet.
   Observed changes do not prove a process is still writing.
   Quiet does not guarantee that a file is complete or unlocked.
 
@@ -102,15 +109,22 @@ function report(paths, json) {
 function parse(args) {
   const flags = new Set();
   const timing = {};
+  const exclude = [];
   let index = 0;
   while (index < args.length && args[index].startsWith('-') && args[index] !== '--') {
     const flag = args[index++];
+    if (flag === '--exclude') {
+      const value = args[index++];
+      if (!value || value.startsWith('-') || !validExclude(value)) return null;
+      exclude.push(value);
+      continue;
+    }
     if (flags.has(flag)) return null;
     if (['--duration', '--interval', '--quiet', '--timeout'].includes(flag)) {
       const value = args[index++];
       if (!/^[0-9]+$/.test(value)) return null;
       timing[flag.slice(2) + 'Ms'] = Number(value);
-    } else if (!['--watch', '--json', '--active', '--wait'].includes(flag)) {
+    } else if (!['--watch', '--json', '--active', '--wait', '--recursive', '--initial'].includes(flag)) {
       return null;
     }
     flags.add(flag);
@@ -123,7 +137,10 @@ function parse(args) {
   const watch = flags.has('--watch');
   const wait = flags.has('--wait');
   if ([active, watch, wait].filter(Boolean).length > 1) return null;
-  const options = { paths, active, watch, wait, json: flags.has('--json') };
+  const recursive = flags.has('--recursive');
+  const initial = flags.has('--initial');
+  if (!watch && (recursive || initial || exclude.length)) return null;
+  const options = { paths, active, watch, wait, json: flags.has('--json'), recursive, initial, exclude };
   if (!active && !wait) return Object.keys(timing).length ? null : options;
   try {
     return { ...options, ...normalizeOptions(wait ? 'wait' : 'active', timing) };
@@ -195,7 +212,7 @@ if (args.length === 1 && args[0] === '--help') {
   } else if (options.active || options.wait) {
     runFinite(options);
   } else if (options.watch) {
-    require('../src/watch').runWatch(options.paths, options.json);
+    require('../src/watch').runWatch(options.paths, options.json, options);
   } else {
     report(options.paths, options.json);
   }
