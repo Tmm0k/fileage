@@ -1,15 +1,22 @@
 export type Paths = string | readonly string[];
 
-export interface WatchOptions {
+interface SamplingOptions {
   intervalMs?: number;
   signal?: AbortSignal;
 }
 
-export interface ActivityOptions extends WatchOptions {
+export interface WatchOptions extends SamplingOptions {
+  directories?: boolean;
+  recursive?: boolean;
+  exclude?: readonly string[];
+  initial?: boolean;
+}
+
+export interface ActivityOptions extends SamplingOptions {
   durationMs?: number;
 }
 
-export interface WaitOptions extends WatchOptions {
+export interface WaitOptions extends SamplingOptions {
   quietMs?: number;
   timeoutMs?: number;
 }

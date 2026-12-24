@@ -99,7 +99,7 @@ async function main() {
     'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
     'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/wait.js', 'src/watch.js',
     'src/age.js', 'src/cancellation.js', 'src/index.js', 'src/index.mjs',
-    'src/options.js', 'src/watch-files.js',
+    'src/options.js', 'src/watch-files.js', 'src/directory-monitor.js', 'src/project-monitor.js',
     'types/index.d.cts', 'types/index.d.mts',
   ].sort());
 

@@ -1,0 +1,268 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { join, sep } = require('node:path');
+const { tmpdir } = require('node:os');
+const { EventEmitter, once } = require('node:events');
+const { spawn, spawnSync } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const { directoryMonitor } = require('../src/directory-monitor');
+const { watchFiles } = require('../src');
+const cli = require.resolve('../bin/fileage');
+
+const cleanups = new WeakMap();
+
+function fixture(t) {
+  const root = fs.mkdtempSync(join(tmpdir(), 'fileage-tree-'));
+  const releases = [];
+  cleanups.set(t, releases);
+  t.after(async () => {
+    for (const release of releases.reverse()) await release();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  return root;
+}
+
+function startTree(t, roots, options = {}) {
+  const records = [];
+  let resolveReady;
+  const ready = new Promise(resolve => { resolveReady = resolve; });
+  const engine = directoryMonitor(roots, record => { records.push(record); }, {
+    pollMs: 50, onReady: resolveReady, ...options,
+  });
+  cleanups.get(t).push(engine.stop);
+  async function find(predicate) {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const record = records.find(predicate);
+      if (record) return record;
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    assert.fail('Missing observation: ' + JSON.stringify(records));
+  }
+  return { records, engine, ready, find };
+}
+
+test('recursive baseline, discovery, append, truncation, replacement, rename and deletion', { timeout: 15000 }, async t => {
+  const root = fixture(t);
+  const sub = join(root, 'src');
+  fs.mkdirSync(sub);
+  const file = join(sub, 'main.js');
+  fs.writeFileSync(file, 'abc');
+  const tree = startTree(t, [root], { recursive: true });
+  const event = (path, event, size) => tree.find(r => r.path === path && r.event === event &&
+    (size === undefined || r.sizeBytes === size));
+  await tree.ready;
+  assert.deepEqual(tree.records, []);
+  fs.appendFileSync(file, 'd');
+  assert.equal((await event(file, 'changed', 4)).sizeDeltaBytes, 1);
+  fs.truncateSync(file, 2);
+  assert.equal((await event(file, 'changed', 2)).sizeDeltaBytes, -2);
+  const nested = join(sub, 'new', 'deep');
+  fs.mkdirSync(nested, { recursive: true });
+  const created = join(nested, 'file.txt');
+  fs.writeFileSync(created, 'hello');
+  assert.ok((await event(created, 'created', 5)).observedAt);
+  const temp = join(root, 'temp');
+  fs.writeFileSync(temp, 'replacement');
+  fs.renameSync(temp, file);
+  await event(file, 'replaced', 11);
+  const renamed = join(sub, 'renamed.js');
+  fs.renameSync(file, renamed);
+  await event(file, 'deleted');
+  await event(renamed, 'created', 11);
+  fs.unlinkSync(renamed);
+  assert.equal((await event(renamed, 'deleted')).previousSizeBytes, 11);
+  tree.engine.stop();
+});
+
+test('exclusions prune subtrees, and nonrecursive mode ignores nested files', { timeout: 12000 }, async t => {
+  const root = fixture(t);
+  for (const dir of ['src', 'node_modules', 'src/node_modules', 'src/cache', 'cache']) {
+    fs.mkdirSync(join(root, dir), { recursive: true });
+    fs.writeFileSync(join(root, dir, 'entry.txt'), 'x');
+  }
+  fs.writeFileSync(join(root, 'top.txt'), 'x');
+  const flat = startTree(t, [root], { initial: true });
+  const recursive = startTree(t, [root], { recursive: true, initial: true, exclude: ['node_modules', 'src/cache'] });
+  await Promise.all([flat.ready, recursive.ready]);
+  assert.deepEqual(flat.records.map(r => r.path), [join(root, 'top.txt')]);
+  assert.deepEqual(recursive.records.map(r => r.path).sort(),
+    ['top.txt', 'src/entry.txt', 'cache/entry.txt'].map(name => join(root, name)).sort());
+  fs.mkdirSync(join(root, 'fresh', 'node_modules'), { recursive: true });
+  fs.writeFileSync(join(root, 'fresh', 'node_modules', 'hidden.txt'), 'x');
+  fs.writeFileSync(join(root, 'fresh', 'visible.txt'), 'x');
+  await recursive.find(r => r.path === join(root, 'fresh', 'visible.txt'));
+  assert.ok(recursive.records.every(r => !r.path.includes('node_modules')));
+});
+
+test('missing root, removal and recreation recover through polling with no native handles', { timeout: 15000 }, async t => {
+  const root = join(fixture(t), 'late');
+  const tree = startTree(t, [root + sep], { recursive: true, watch() { throw new Error('unavailable'); } });
+  await tree.ready;
+  assert.equal(tree.records[0].event, 'missing');
+  fs.mkdirSync(root);
+  const file = join(root, 'file');
+  fs.writeFileSync(file, 'a');
+  await tree.find(r => r.path === file && r.event === 'created');
+  fs.rmSync(root, { recursive: true });
+  await tree.find(r => r.path === file && r.event === 'deleted');
+  fs.mkdirSync(root);
+  fs.writeFileSync(file, 'second');
+  await tree.find(r => r.path === file && r.event === 'created' && r.sizeBytes === 6);
+});
+
+test('native watcher cap, polling discovery and shutdown', { timeout: 15000 }, async t => {
+  const root = fixture(t);
+  for (let i = 0; i < 30; i++) fs.mkdirSync(join(root, String(i)));
+  const handles = [];
+  const tree = startTree(t, [root], {
+    recursive: true, maxWatchers: 3,
+    watch() {
+      const handle = new EventEmitter();
+      handle.close = () => { handle.closed = true; handle.emit('close'); };
+      handles.push(handle);
+      return handle;
+    },
+  });
+  await tree.ready;
+  assert.equal(handles.length, 3);
+  const file = join(root, '29', 'new.txt');
+  fs.writeFileSync(file, 'x');
+  await tree.find(r => r.path === file);
+  tree.engine.stop();
+  assert.ok(handles.every(handle => handle.closed));
+});
+
+test('does not follow directory symlinks or symlink files', async t => {
+  const parent = fixture(t);
+  const root = join(parent, 'project');
+  const outside = join(parent, 'outside');
+  fs.mkdirSync(root);
+  fs.mkdirSync(outside);
+  fs.writeFileSync(join(outside, 'secret'), 'x');
+  try {
+    fs.symlinkSync(outside, join(root, 'outside'), 'junction');
+    fs.symlinkSync(root, join(root, 'loop'), 'junction');
+    fs.symlinkSync(join(outside, 'secret'), join(root, 'link'), 'file');
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) throw error;
+    t.skip('Symlinks unavailable');
+    return;
+  }
+  const tree = startTree(t, [root], { recursive: true, initial: true });
+  await tree.ready;
+  assert.deepEqual(tree.records, []);
+});
+
+test('directory API opt-in keeps explicit file semantics and supports cancellation', { timeout: 10000 }, async t => {
+  const root = fixture(t);
+  const file = join(root, 'file');
+  fs.writeFileSync(file, 'abc');
+  const controller = new AbortController();
+  const iterator = watchFiles([file, root], { directories: true, initial: true, signal: controller.signal, intervalMs: 50 });
+  cleanups.get(t).push(() => iterator.return());
+  for (let i = 0; i < 2; i++) {
+    const { value } = await iterator.next();
+    assert.deepEqual([value.path, value.event], [file, 'initial']);
+  }
+  const pending = iterator.next();
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.throws(() => watchFiles(root, { exclude: ['../outside'] }), TypeError);
+  assert.throws(() => watchFiles(root, { recursive: 'yes' }), TypeError);
+});
+
+test('CLI accepts repeatable exclusions, emits NDJSON and human lines, rejects invalid usage', { timeout: 15000 }, async t => {
+  const root = fixture(t);
+  fs.writeFileSync(join(root, 'main.txt'), 'abc');
+  fs.mkdirSync(join(root, 'node_modules'));
+  fs.writeFileSync(join(root, 'node_modules', 'ignore'), 'abc');
+  for (const json of [true, false]) {
+    const child = spawn(process.execPath, [cli, '--watch', '--recursive', '--initial',
+      '--exclude', 'node_modules', '--exclude', '.git', ...(json ? ['--json'] : []), '.'],
+      { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+    const closed = once(child, 'close');
+    try {
+      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+      async function line() {
+        let timer;
+        try {
+          return (await Promise.race([lines.next(), new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Timed out waiting for CLI output')), 5000);
+          })])).value;
+        } finally { clearTimeout(timer); }
+      }
+      const first = await line();
+      if (json) assert.equal(JSON.parse(first).path, 'main.txt');
+      else assert.match(first, /"main.txt" initial #0/);
+      fs.appendFileSync(join(root, 'main.txt'), 'd');
+      const second = await line();
+      if (json) assert.equal(JSON.parse(second).sizeDeltaBytes, 1);
+      else assert.match(second, /changed #1.*delta \+1 B/);
+    } finally {
+      child.kill('SIGKILL');
+      await closed;
+    }
+  }
+  for (const args of [['--recursive', '.'], ['--watch', '--exclude', '../bad', '.'], ['--initial', '.']]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+  }
+});
+
+test('directory backpressure does not enqueue unbounded observations', { timeout: 12000 }, async t => {
+  const root = fixture(t);
+  const file = join(root, 'file');
+  fs.writeFileSync(file, 'a');
+  const records = [];
+  const engine = directoryMonitor([root], record => {
+    records.push(record);
+    return false;
+  }, { initial: true, pollMs: 50 });
+  cleanups.get(t).push(engine.stop);
+  const waitFor = async count => {
+    const deadline = Date.now() + 8000;
+    while (records.length < count && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    assert.equal(records.length, count);
+  };
+  await waitFor(1);
+  for (let i = 0; i < 100; i++) fs.appendFileSync(file, 'b');
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(records.length, 1);
+  engine.resume();
+  await waitFor(2);
+  assert.equal(records[1].sizeDeltaBytes, 100);
+  engine.stop();
+});
+
+test('inaccessible subtree retains previous file observations until recovery', { timeout: 12000, skip: process.platform === 'win32' }, async t => {
+  const root = fixture(t);
+  const dir = join(root, 'private');
+  fs.mkdirSync(dir);
+  const file = join(dir, 'file');
+  fs.writeFileSync(file, 'abc');
+  const tree = startTree(t, [root], { recursive: true });
+  await tree.ready;
+  try {
+    fs.chmodSync(dir, 0);
+    try {
+      fs.readdirSync(dir);
+      t.skip('Current user can read restricted directories');
+      return;
+    } catch (error) {
+      if (error.code !== 'EACCES') throw error;
+    }
+    await tree.find(r => r.path === dir && r.error?.code === 'PERMISSION_DENIED');
+    assert.ok(!tree.records.some(r => r.path === file && r.event === 'deleted'));
+  } finally {
+    fs.chmodSync(dir, 0o700);
+  }
+  fs.appendFileSync(file, 'd');
+  assert.equal((await tree.find(r => r.path === file && r.event === 'changed')).sizeDeltaBytes, 1);
+});
