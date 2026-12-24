@@ -67,7 +67,8 @@ fileage --watch --recursive --exclude .git --exclude node_modules --exclude .nex
 
 Watch only files directly inside a directory with `fileage --watch ./output/`.
 Existing directory files are quiet by default; add `--initial` to print their
-initial metadata. Add `--json` to stream NDJSON (redirect logs outside the watched tree).
+initial metadata. A monitoring-ready message appears on stderr after the first
+scan. Add `--json` to stream NDJSON (redirect logs outside the watched tree).
 These are observed file changes, not a record of an agent's commands, thoughts or writes.
 
 ### Detect activity

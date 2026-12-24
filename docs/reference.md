@@ -334,7 +334,9 @@ directories are pruned. No paths are silently excluded; an explicitly named
 file or root is not filtered. Write output logs outside watched roots.
 
 Directory roots establish a quiet baseline on their first scan. Existing files
-do not emit records unless `--initial` is supplied. Changes during the initial
+do not emit records unless `--initial` is supplied. The CLI prints a one-time
+monitoring-ready message to stderr after the first scan (including empty roots);
+stdout remains exclusively event records. Changes during the initial
 scan can be absorbed into the baseline; it is not an atomic snapshot. Directory
 child paths are normalized using native path separators, relative to the
 working directory for relative roots and absolute for absolute roots. Explicit
@@ -356,6 +358,12 @@ Directory trees use the same metadata comparison and output schema as explicit
 file watches. Native notifications trigger scans, with periodic reconciliation
 every second as a fallback. The directory engine limits native watches to 256
 per invocation, polls beyond that cap, and yields between bounded scan batches.
+Failed native watches retry with a bounded cooldown while polling continues.
+Named hints for excluded paths can be ignored; unnamed hints and periodic scans
+remain authoritative. A short adaptive cooldown between full scans coalesces
+notification bursts and trades some latency for lower CPU usage. Filesystem
+operations are synchronous within each bounded batch, so a slow filesystem
+can still delay cancellation and observations.
 Memory scales with currently observed files/directories, not the number of
 notifications or deleted paths; scans pause under output backpressure.
 Very large or slow trees may take longer than the polling interval to scan.
