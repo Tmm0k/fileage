@@ -358,13 +358,19 @@ than reporting false deletions. Nonregular discovered entries, including
 symlinks and junctions, are skipped.
 
 Directory trees use the same metadata comparison and output schema as explicit
-file watches. Native notifications trigger scans, with periodic reconciliation
-every second as a fallback. The directory engine limits native watches to 256
-per invocation, polls beyond that cap, and yields between bounded scan batches.
-Failed native watches retry with a bounded cooldown while polling continues.
-Named hints for excluded paths can be ignored; unnamed hints and periodic scans
-remain authoritative. A short adaptive cooldown between full scans coalesces
-notification bursts and trades some latency for lower CPU usage. Filesystem
+file watches. Named notifications normally trigger a read of the affected
+parent directory. Repeated hints coalesce. Ambiguous hints, queue overflow
+and subtree changes can trigger a full scan. The engine limits native
+directory watches to 256 per invocation and retries failed watches after a
+cooldown.
+
+Every second by default, the engine checks directory metadata and samples
+files without native coverage. It audits covered files every one to four
+ticks and rebuilds the tree every 30 ticks, even if directory timestamps
+appear unchanged. Missed hints can therefore delay detection, especially
+for new entries on filesystems with coarse directory timestamps. A pending
+tick takes priority over the cooldown between scans. [Performance notes](recursive-performance.md)
+describe the trade-offs. Filesystem
 operations are synchronous within each bounded batch, so a slow filesystem
 can still delay cancellation and observations.
 Memory scales with currently observed files/directories, not the number of
