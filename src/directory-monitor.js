@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
-const { loadIgnore, IgnoreError } = require('./ignore');
+const { loadIgnore, IgnoreError, devPreset } = require('./ignore');
 const observe = require('./observation');
 const { describeError } = require('./metadata');
 
@@ -42,10 +42,16 @@ function directoryOperand(operand) {
 }
 
 function directoryMonitor(roots, onRecord, {
-  recursive = false, ignoreFiles = false, exclude = [], initial = false, pollMs = 1000,
+  recursive = false, ignoreFiles = false, ignorePreset, exclude = [], initial = false, pollMs = 1000,
   watch = fs.watch, maxWatchers = 256, onReady, onError,
   clock = globalThis, now = () => performance.now(),
 } = {}) {
+  // Compile once per watch. The preset only matches directories.
+  const preset = ignorePreset === 'dev' ? devPreset() : null;
+  function ignored(state, child, directory) {
+    return state.ignore?.(child, directory) || (directory && preset?.(child, true));
+  }
+
   const states = roots.map(root => ({
     root, ...directoryRoot(root),
     files: new Map(), errors: new Map(), directories: new Map(), baseline: true,
@@ -140,7 +146,7 @@ function directoryMonitor(roots, onRecord, {
               const child = parts.slice(0, i + 1).join(path.sep);
               // A named hint does not tell us the final component's type.
               // Reconcile ambiguous directory-only matches (including deletions).
-              return excluded(child, exclude) || state.ignore?.(child, i < parts.length - 1);
+              return excluded(child, exclude) || ignored(state, child, i < parts.length - 1);
             });
           })) return;
         }
@@ -262,12 +268,12 @@ function directoryMonitor(roots, onRecord, {
               break;
             }
             const child = path.join(relative, entry.name);
-            if (excluded(child, exclude) || state.ignore?.(child, false)) { yield; continue; }
+            if (excluded(child, exclude) || ignored(state, child, false)) { yield; continue; }
             const full = prefix + child;
             let metadata;
             try {
               const stats = fs.lstatSync(full, { bigint: true });
-              if (stats.isDirectory() && recursive && !state.ignore?.(child, true)) {
+              if (stats.isDirectory() && recursive && !ignored(state, child, true)) {
                 const identity = stats.dev + ':' + stats.ino;
                 folder.children.set(child, identity);
                 if (!target) dirs.push({ relative: child, identity });

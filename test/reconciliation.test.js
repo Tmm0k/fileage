@@ -458,3 +458,48 @@ test('absent root configuration stays absent and nested files are ordinary obser
   for (let i = 0; i < 30; i++) poll();
   assert.equal(records.at(-1).path, join(root, '.fileageignore'));
 });
+
+for (const native of [true, false]) {
+  test(`dev prunes only the named directories through ${native ? 'hints' : 'polling'} and rebuilds`, t => {
+    const hidden = ['.git', '.svn', '.hg', 'node_modules', '.venv', '__pycache__', '.pytest_cache',
+      '.mypy_cache', '.ruff_cache', '.gradle', '.next', '.nuxt', '.turbo'];
+    const visible = ['vendor', 'build', 'dist', 'target', 'coverage'];
+    const { root, baseline, opened, records, callbacks, drain, poll } = project(t, 0, native ? 256 : 0,
+      undefined, root => {
+        for (const name of [...hidden, ...visible]) {
+          fs.mkdirSync(join(root, name));
+          fs.writeFileSync(join(root, name, 'file'), 'x');
+        }
+        return [root];
+      }, { ignorePreset: 'dev', initial: true });
+    const expected = [root, ...visible.map(name => join(root, name))].sort();
+    assert.deepEqual(baseline.sort(), expected);
+    assert.deepEqual(records.map(r => r.path).sort(), visible.map(name => join(root, name, 'file')).sort());
+    const dir = join(root, 'build');
+    fs.mkdirSync(join(dir, 'node_modules'));
+    fs.writeFileSync(join(dir, 'node_modules', 'hidden'), 'x');
+    fs.writeFileSync(join(dir, '.git'), 'gitdir: ../repo');
+    fs.utimesSync(dir, 1000, 1000);
+    if (native) {
+      callbacks.get(dir)('rename', 'node_modules');
+      drain();
+    } else poll();
+    assert.equal(records.at(-1).path, join(dir, '.git'));
+    for (let i = 0; i < 30; i++) poll();
+    assert.equal(records.length, visible.length + 1);
+    assert.ok(opened.every(path => expected.includes(path)));
+    assert.deepEqual([...callbacks.keys()].sort(), native ? expected : []);
+  });
+}
+
+test('dev is opt-in and explicitly watched preset roots keep independent rules', t => {
+  for (const enabled of [true, false]) {
+    const { root, records } = project(t, 0, 256, undefined, root => {
+      const nested = join(root, 'node_modules');
+      fs.mkdirSync(nested);
+      fs.writeFileSync(join(nested, 'file'), 'x');
+      return [root, nested];
+    }, { initial: true, ignorePreset: enabled ? 'dev' : undefined });
+    assert.deepEqual(records.map(r => r.path), Array(enabled ? 1 : 2).fill(join(root, 'node_modules', 'file')));
+  }
+});

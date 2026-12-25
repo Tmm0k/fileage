@@ -527,11 +527,15 @@ test('CLI directory ignore rules are additive and explicit files take precedence
   }
   fs.mkdirSync(join(sub, 'deep'));
   fs.writeFileSync(join(sub, 'deep', 'inside'), 'x');
-  for (const recursive of [true, false]) {
-    if (!recursive) fs.writeFileSync(join(sub, '.fileageignore'), '!invalid');
+  fs.mkdirSync(join(sub, 'node_modules'));
+  for (const name of ['direct', 'hidden']) fs.writeFileSync(join(sub, 'node_modules', name), 'x');
+  for (const [recursive, preset, noIgnore] of [[true, false, false], [true, true, false],
+    [true, true, true], [false, false, true]]) {
+    if (noIgnore) fs.writeFileSync(join(sub, '.fileageignore'), '!invalid');
     const child = spawn(process.execPath, [cli, '--watch', '--initial', '--json',
-      ...(recursive ? ['--recursive'] : ['--no-ignore']), '--exclude', 'skip', '--exclude', '*.tmp',
-      '.', 'app.log'], { cwd: sub, stdio: ['ignore', 'pipe', 'pipe'] });
+      ...(recursive ? ['--recursive'] : []), ...(preset ? ['--ignore-preset', 'dev'] : []),
+      ...(noIgnore ? ['--no-ignore'] : []), '--exclude', 'skip', '--exclude', '*.tmp',
+      '.', 'app.log', join('node_modules', 'direct')], { cwd: sub, stdio: ['ignore', 'pipe', 'pipe'] });
     const closed = once(child, 'close');
     const lines = createInterface({ input: child.stdout });
     const records = [];
@@ -552,7 +556,10 @@ test('CLI directory ignore rules are additive and explicit files take precedence
         });
       });
       const expected = ['.fileageignore', 'app.log', 'cache', 'visible.tmp',
-        ...(recursive ? [join('deep', 'inside')] : ['app.log', 'other.log'])];
+        join('node_modules', 'direct')];
+      if (recursive) expected.push(join('deep', 'inside'));
+      if (recursive && !preset) expected.push(join('node_modules', 'direct'), join('node_modules', 'hidden'));
+      if (noIgnore) expected.push('app.log', 'other.log');
       assert.deepEqual(records.map(r => r.path).sort(), expected.sort());
       assert.ok(records.every(r => r.event === 'initial'));
     } finally {

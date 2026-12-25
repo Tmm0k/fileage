@@ -99,4 +99,11 @@ function loadIgnore(filename, rootIsCurrent) {
   }
 }
 
-module.exports = { loadIgnore, IgnoreError };
+function devPreset() {
+  return compile([
+    '.git/', '.svn/', '.hg/', 'node_modules/', '.venv/', '__pycache__/',
+    '.pytest_cache/', '.mypy_cache/', '.ruff_cache/', '.gradle/', '.next/', '.nuxt/', '.turbo/',
+  ].join('\n'));
+}
+
+module.exports = { loadIgnore, IgnoreError, devPreset };
