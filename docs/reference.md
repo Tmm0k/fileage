@@ -330,8 +330,113 @@ Use repeatable `--exclude <path>` options with watch mode. Rules are literal,
 case-sensitive names, not globs: a basename such as `node_modules` matches at
 any depth; a slash-separated rule such as `src/generated` matches that exact
 path relative to each root (use forward slashes on every OS). Matching
-directories are pruned. No paths are silently excluded; an explicitly named
-file or root is not filtered. Write output logs outside watched roots.
+directories are pruned. Explicit operands take precedence over exclusions. Write output logs outside watched roots.
+
+#### Optional dev preset
+
+```sh
+fileage --watch --recursive --ignore-preset dev .
+fileage --watch --recursive --ignore-preset dev --exclude dist --json .
+fileage --watch --recursive --no-ignore --ignore-preset dev --exclude generated .
+```
+
+No preset is active by default. The CLI accepts `--ignore-preset dev` once
+with `--watch`. Missing, repeated or unknown preset values are usage errors.
+The preset uses the same case-sensitive directory rules as an ignore file.
+It prunes these exact directory basenames at any depth before opening them
+or allocating watches.
+
+| Group | Directory rules |
+| --- | --- |
+| Version control | `.git/`, `.svn/`, `.hg/` |
+| Dependencies and Python caches | `node_modules/`, `.venv/`, `__pycache__/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/` |
+| Tool and framework caches | `.gradle/`, `.next/`, `.nuxt/`, `.turbo/` |
+
+Regular files with these names remain visible, including a worktree's
+`.git` file. The preset leaves `vendor`, `build`, `dist`, `target` and
+`coverage` visible unless another rule excludes them. Immediate watches
+already skip subdirectories, so the preset is most useful with `--recursive`.
+
+A match from any of the preset, the root's `.fileageignore` or a literal
+`--exclude` skips the discovered entry. `--no-ignore` disables only automatic
+file loading. In the third example the preset and `generated` exclusion both
+remain active. Explicit file and directory operands still take precedence.
+For example, adding `./node_modules/package` as a separate root monitors
+that package and applies the preset to its children.
+
+#### Project ignore files
+
+For both immediate and recursive CLI directory watches, Fileage looks for
+one UTF-8 `.fileageignore` directly inside each directory operand. Create the
+file yourself. A missing file means no additional exclusions. Fileage never
+searches parents or reads nested ignore files as configuration, unless you
+explicitly watch those directories as separate roots. It does not use
+`.gitignore` or implement the full Git pattern language.
+
+```text
+# Names at any depth
+node_modules/
+*.log
+# Only the top-level cache directory
+/cache/
+# Root-relative paths with zero or more intervening directories
+src/**/test?.tmp
+```
+
+```sh
+fileage --watch --recursive --initial --json .
+fileage --watch --recursive --exclude generated .
+fileage --watch --recursive --no-ignore --exclude generated .
+```
+
+- Write one pattern per line using LF or CRLF. An initial UTF-8 BOM is
+  accepted. Blank lines and lines starting with `#` are ignored. Other spaces
+  and inline `#` characters are literal.
+- Matching is case-sensitive, including on Windows. Use `/` as the only path
+  separator. Dotfiles match like other names. A trailing `/` restricts a rule
+  to directories. A matching directory and its descendants are skipped before
+  directory enumeration or watcher allocation.
+- After removing the optional trailing slash, a pattern without a slash
+  matches a complete basename at any depth. A leading slash or an internal
+  slash makes it relative to the watched root. For example, `build/` matches
+  directories at any depth, `/build/` only the root's build directory, and
+  `src/build` only that exact file or directory under the root.
+- Within a name, `*` matches zero or more Unicode code points and `?` matches
+  exactly one. Neither crosses a separator. A complete `**` component matches
+  zero or more path components. For example, `src/**/test?.tmp` matches
+  `src/test1.tmp` and `src/lib/testα.tmp`. A trailing `/**` can match the
+  prefix itself. A standalone `**` matches everything.
+- Backslash quotes a literal backslash or one of `# ! * ? [ ] { } @ +`.
+  For example, `\#notes` and `\!keep` match literal names. Other escapes,
+  empty components, `.`, `..`, embedded double stars, NUL and bare carriage
+  returns are invalid. Leading `!` negation, character classes, braces and
+  extended globs such as `@(a|b)` are unsupported and rejected.
+
+Ignore-file rules and literal `--exclude` options are additive.
+There is no re-inclusion. `--no-ignore` is watch-only and bypasses automatic
+loading for all roots. It leaves `--exclude` in force. Naming a file directly
+always monitors it, even inside a pruned directory. Each explicitly watched
+root uses only its own ignore file, even if another operand covers it.
+
+Rules are compiled once when the root can first be read, including a
+trailing-separator root created after startup. A missing configuration is
+also remembered. An inaccessible root is retried before loading its rules.
+On POSIX this includes directories that allow listing names but deny
+search permission to look up their entries. When the root is accessible,
+an unreadable ignore file remains a fatal configuration error.
+Restart to pick up edits, additions or removals, even after
+a root disappears and returns. The ignore file itself can emit events unless
+a rule matches it. Invalid UTF-8, invalid patterns, unreadable files and
+nonregular configuration entries (including links and junctions) stop the
+watch with exit code 1. The diagnostic goes to stderr and includes the path
+and, for pattern errors, line number. No partial rule set is applied.
+Other operands may already have emitted records.
+
+The library's `watchFiles()` keeps its existing literal `exclude` option and
+does not discover ignore files. Age, activity and quiet-period queries are
+unaffected.
+
+#### Directory observations
 
 Directory roots establish a quiet baseline on their first scan. Existing files
 do not emit records unless `--initial` is supplied. The CLI prints a one-time
