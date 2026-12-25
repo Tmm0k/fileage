@@ -46,7 +46,7 @@ test('help and package version', () => {
     assert.ok(help.includes(heading), `Missing help section: ${heading}`);
   }
   for (const flag of ['--watch', '--active', '--wait', '--json', '--duration',
-    '--interval', '--quiet', '--timeout', '--help', '--version']) {
+    '--interval', '--quiet', '--timeout', '--no-ignore', '--help', '--version']) {
     assert.ok(help.includes(flag), `Missing flag: ${flag}`);
   }
   for (const example of ['fileage report.csv', 'fileage --watch app.log',

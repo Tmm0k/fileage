@@ -515,3 +515,83 @@ test('missing POSIX parent components are retried without opening a lexical sibl
     assert.equal(value.event, 'created');
     assert.equal(value.path, operand + 'item');
   });
+
+test('CLI directory ignore rules are additive and explicit files take precedence', { timeout: 30000 }, async t => {
+  const root = fixture(t);
+  const sub = join(root, 'project');
+  fs.mkdirSync(sub);
+  fs.writeFileSync(join(root, '.fileageignore'), '!invalid');
+  fs.writeFileSync(join(sub, '.fileageignore'), '*.log\ncache/\n');
+  for (const name of ['app.log', 'other.log', 'visible.tmp', 'skip', 'cache']) {
+    fs.writeFileSync(join(sub, name), 'x');
+  }
+  fs.mkdirSync(join(sub, 'deep'));
+  fs.writeFileSync(join(sub, 'deep', 'inside'), 'x');
+  for (const recursive of [true, false]) {
+    if (!recursive) fs.writeFileSync(join(sub, '.fileageignore'), '!invalid');
+    const child = spawn(process.execPath, [cli, '--watch', '--initial', '--json',
+      ...(recursive ? ['--recursive'] : ['--no-ignore']), '--exclude', 'skip', '--exclude', '*.tmp',
+      '.', 'app.log'], { cwd: sub, stdio: ['ignore', 'pipe', 'pipe'] });
+    const closed = once(child, 'close');
+    const lines = createInterface({ input: child.stdout });
+    const records = [];
+    const marker = join(sub, 'ready-marker');
+    try {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('missing marker')), 10000);
+        closed.then(() => { clearTimeout(timer); reject(new Error('early CLI exit')); });
+        child.stderr.on('data', data => {
+          if (String(data).includes('monitoring ready')) fs.writeFileSync(marker, 'ok');
+        });
+        lines.on('line', line => {
+          const record = JSON.parse(line);
+          if (record.path === 'ready-marker') {
+            clearTimeout(timer);
+            resolve();
+          } else records.push(record);
+        });
+      });
+      const expected = ['.fileageignore', 'app.log', 'cache', 'visible.tmp',
+        ...(recursive ? [join('deep', 'inside')] : ['app.log', 'other.log'])];
+      assert.deepEqual(records.map(r => r.path).sort(), expected.sort());
+      assert.ok(records.every(r => r.event === 'initial'));
+    } finally {
+      child.kill();
+      await closed;
+      fs.rmSync(marker, { force: true });
+    }
+  }
+});
+
+test('immediate watches honor rules and watchFiles retains its existing behavior', { timeout: 10000 }, async t => {
+  const root = fixture(t);
+  const config = join(root, '.fileageignore');
+  const file = join(root, 'hidden');
+  fs.writeFileSync(config, 'hidden');
+  fs.writeFileSync(file, 'x');
+  const tree = startTree(t, [root], { ignoreFiles: true, initial: true });
+  await tree.ready;
+  assert.deepEqual(tree.records.map(r => r.path), [config]);
+  fs.writeFileSync(config, '!invalid');
+  await tree.find(r => r.path === config && r.event === 'changed');
+  const iterator = watchFiles(root, { directories: true, initial: true });
+  cleanups.get(t).push(() => iterator.return());
+  const paths = [(await iterator.next()).value.path, (await iterator.next()).value.path];
+  assert.deepEqual(paths.sort(), [config, file].sort());
+});
+
+test('ignore configuration never follows a directory link', async t => {
+  const parent = fixture(t);
+  const root = join(parent, 'project');
+  fs.mkdirSync(root);
+  try {
+    fs.symlinkSync(parent, join(root, '.fileageignore'), 'junction');
+  } catch (error) {
+    if (!['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) throw error;
+    return t.skip('Symlinks unavailable');
+  }
+  const result = spawnSync(process.execPath, [cli, '--watch', '--json', root], { encoding: 'utf8', timeout: 5000 });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /\.fileageignore.*regular file/);
+});

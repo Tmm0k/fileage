@@ -10,7 +10,7 @@ const { directoryMonitor } = require('../src/directory-monitor');
 
 // Advance only the requested timer or work queue. Real filesystem observations
 // are independent of host notification order and timer resolution.
-function project(t, count = 2, maxWatchers = 256, onRecord = () => {}, roots = root => [root]) {
+function project(t, count = 2, maxWatchers = 256, onRecord = () => {}, roots = root => [root], options = {}) {
   const root = fs.mkdtempSync(join(tmpdir(), 'fileage-reconcile-'));
   const dirs = Array.from({ length: count }, (_, i) => join(root, String(i)));
   for (const dir of dirs) {
@@ -46,7 +46,7 @@ function project(t, count = 2, maxWatchers = 256, onRecord = () => {}, roots = r
     records.push(record);
     onRecord(record);
   }, {
-    recursive: true, maxWatchers, now: () => time,
+    ...options, recursive: true, maxWatchers, now: () => time,
     clock: {
       setInterval(fn) { tick = fn; return fn; },
       clearInterval() { tick = null; },
@@ -69,9 +69,9 @@ function project(t, count = 2, maxWatchers = 256, onRecord = () => {}, roots = r
     assert.equal(tick, null);
   });
   drain();
-  opened.length = 0;
+  const baseline = opened.splice(0);
   function poll() { time += 1000; tick(); drain(); }
-  return { root, dirs, callbacks, opened, records, engine, drain, poll };
+  return { root, dirs, callbacks, opened, baseline, records, engine, drain, poll };
 }
 
 test('coalesces repeated named hints locally and escalates unknown names', t => {
@@ -355,4 +355,106 @@ test('a local rebuild preserves shared watches and independent root histories', 
   drain();
   assert.deepEqual(opened, [dirs[1], dirs[1]]);
   assert.deepEqual(records.map(r => [r.event, r.eventCount]), [['changed', 1], ['changed', 1]]);
+});
+
+for (const native of [true, false]) {
+  test(`ignore rules survive ${native ? 'native hints' : 'polling'}, rebuilds and recovery`, t => {
+    const config = '.fileageignore';
+    const { root, callbacks, baseline, opened, records, drain, poll } = project(t, 0, native ? 256 : 0,
+      undefined, root => {
+        fs.writeFileSync(join(root, config), 'cache/\n*.tmp\n.fileageignore\n');
+        fs.mkdirSync(join(root, 'cache', 'deep'), { recursive: true });
+        fs.writeFileSync(join(root, 'cache', 'deep', 'hidden'), 'a');
+        fs.writeFileSync(join(root, 'hidden.tmp'), 'a');
+        return [root];
+      }, { ignoreFiles: true, initial: true });
+    assert.deepEqual(baseline, [root]);
+    assert.deepEqual(records, []);
+    assert.deepEqual([...callbacks.keys()], native ? [root] : []);
+    if (native) {
+      callbacks.get(root)('change', 'hidden.tmp');
+      drain();
+      assert.deepEqual(opened, []);
+    }
+
+    // A reload would now fail. Cached rules must also cover new directories.
+    fs.writeFileSync(join(root, config), '!invalid');
+    const src = join(root, 'src');
+    const file = join(src, 'visible');
+    fs.mkdirSync(join(src, 'cache'), { recursive: true });
+    fs.writeFileSync(join(src, 'cache', 'hidden'), 'a');
+    fs.writeFileSync(join(src, 'hidden.tmp'), 'a');
+    fs.writeFileSync(file, 'a');
+    fs.utimesSync(root, 1000, 1000);
+    function reconcile(dir, name) {
+      if (native) {
+        callbacks.get(dir)('rename', name);
+        drain();
+      } else poll();
+    }
+    reconcile(root, 'src');
+    assert.deepEqual([...callbacks.keys()], native ? [root, src] : []);
+    fs.appendFileSync(file, 'b');
+    reconcile(src, 'visible');
+    fs.unlinkSync(file);
+    fs.utimesSync(src, 2000, 2000);
+    reconcile(src, 'visible');
+    fs.writeFileSync(file, 'new');
+    fs.utimesSync(src, 3000, 3000);
+    reconcile(src, 'visible');
+    if (native) reconcile(root, null);
+    for (let i = 0; i < 30; i++) poll();
+    assert.ok(opened.every(path => path === root || path === src));
+    assert.deepEqual(records.map(r => [r.path, r.event]), [
+      [file, 'created'], [file, 'changed'], [file, 'deleted'], [file, 'created'],
+    ]);
+  });
+}
+
+test('overlapping roots use separate rules when handling a shared native hint', t => {
+  const { dirs, records, callbacks, drain } = project(t, 2, 256, undefined, (root, dirs) => {
+    fs.writeFileSync(join(root, '.fileageignore'), '0/file\n1/\n');
+    fs.writeFileSync(join(dirs[0], '.fileageignore'), '*.tmp\n');
+    fs.writeFileSync(join(dirs[0], 'outer.tmp'), 'a');
+    return [root, ...dirs];
+  }, { ignoreFiles: true });
+  for (const [dir, name] of [[dirs[0], 'file'], [dirs[0], 'outer.tmp'], [dirs[1], 'file']]) {
+    fs.appendFileSync(join(dir, name), 'x');
+    callbacks.get(dir)('change', name);
+    drain();
+  }
+  assert.deepEqual(records.map(r => r.path),
+    [join(dirs[0], 'file'), join(dirs[0], 'outer.tmp'), join(dirs[1], 'file')]);
+});
+
+test('late roots load once and retain exclusions after disappearing and returning', t => {
+  const { root, records, poll } = project(t, 0, 0, undefined,
+    root => [join(root, 'late')], { ignoreFiles: true });
+  const dir = join(root, 'late');
+  const visible = join(dir, 'visible');
+  assert.equal(records.shift().event, 'missing');
+  function appear(rules) {
+    fs.mkdirSync(dir);
+    fs.writeFileSync(join(dir, '.fileageignore'), rules);
+    fs.writeFileSync(join(dir, 'hidden'), 'x');
+    fs.writeFileSync(visible, 'y');
+    poll();
+  }
+  appear('hidden\n.fileageignore');
+  fs.rmSync(dir, { recursive: true });
+  poll();
+  appear('!invalid');
+  assert.deepEqual(records.filter(r => r.path !== dir).map(r => [r.path, r.event]),
+    [[visible, 'created'], [visible, 'deleted'], [visible, 'created']]);
+});
+
+test('absent root configuration stays absent and nested files are ordinary observations', t => {
+  const { root, dirs, records, poll } = project(t, 1, 0, undefined, (root, dirs) => {
+    fs.writeFileSync(join(dirs[0], '.fileageignore'), '!invalid');
+    return [root];
+  }, { ignoreFiles: true, initial: true });
+  assert.deepEqual(records.map(r => r.path).sort(), [join(dirs[0], '.fileageignore'), join(dirs[0], 'file')]);
+  fs.writeFileSync(join(root, '.fileageignore'), '!invalid');
+  for (let i = 0; i < 30; i++) poll();
+  assert.equal(records.at(-1).path, join(root, '.fileageignore'));
 });
