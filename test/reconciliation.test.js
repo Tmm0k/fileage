@@ -249,10 +249,10 @@ test('polling does not sample a cached descendant through a replaced ancestor sy
   assert.ok(records.some(r => r.path === join(nested, 'file') && r.event === 'deleted'));
 });
 
-test('polling revalidates immediately after delivering an observation', t => {
+function swapOnDelivery(t, named) {
   let outside;
   let swapped = false;
-  const { root, dirs, poll, records } = project(t, 1, 0, record => {
+  const { root, dirs, poll, records, callbacks, drain } = project(t, 1, named ? 2 : 0, record => {
     if (record.event !== 'changed' || swapped) return;
     swapped = true;
     fs.renameSync(dirs[0], outside);
@@ -276,9 +276,17 @@ test('polling revalidates immediately after delivering an observation', t => {
   poll();
   records.length = 0;
   for (const name of ['file', 'other']) fs.appendFileSync(join(dir, name), 'x');
-  poll();
+  if (named) {
+    callbacks.get(dir)('change', 'file');
+    drain();
+  } else {
+    poll();
+  }
   assert.equal(swapped, true);
   assert.equal(records.filter(r => r.event === 'changed').length, 1, JSON.stringify(records));
   poll();
   assert.equal(records.filter(r => r.event === 'deleted').length, 2);
-});
+}
+
+test('polling revalidates immediately after delivering an observation', t => swapOnDelivery(t, false));
+test('named hints revalidate immediately after delivering an observation', t => swapOnDelivery(t, true));

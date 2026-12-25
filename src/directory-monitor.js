@@ -260,6 +260,7 @@ function directoryMonitor(roots, onRecord, {
             } catch (error) {
               if (!missing(error)) {
                 inaccessible.add(child);
+                verifiedBatch = -1;
                 yield diagnostic(state, child, describeError(error, full));
               }
             }
@@ -273,7 +274,11 @@ function directoryMonitor(roots, onRecord, {
               folder.files.set(child, file);
               const record = sample(file, metadata.stats);
               if (record?.event === 'initial' && !state.baseline) record.event = 'created';
-              if (record && (record.event !== 'initial' || initial)) yield record;
+              if (record && (record.event !== 'initial' || initial)) {
+                // Delivery can replace an ancestor even within this batch.
+                verifiedBatch = -1;
+                yield record;
+              }
             }
             yield;
           }
