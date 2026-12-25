@@ -35,10 +35,10 @@ function segmentMatches(pattern, name) {
 function compile(text) {
   const rules = [];
   for (const [index, line] of text.split(/\r?\n/).entries()) {
-    if (!line.trim() || line.startsWith('#')) continue;
     function invalid(reason) { throw new Error(`line ${index + 1}: ${reason}`); }
-    if (line.startsWith('!')) invalid('negation is unsupported');
     if (/[\0\r]/.test(line)) invalid('unexpected control character');
+    if (!line.trim() || line.startsWith('#')) continue;
+    if (line.startsWith('!')) invalid('negation is unsupported');
     const directory = line.endsWith('/');
     const body = directory ? line.slice(0, -1) : line;
     const anchored = body.includes('/');

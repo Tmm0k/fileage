@@ -68,7 +68,8 @@ test('CLI rejects malformed, invalid UTF-8 and non-file configuration on stderr'
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], {
     cwd: join(file, '..'), encoding: 'utf8', timeout: 5000,
   });
-  for (const contents of ['first\n!unsupported', Buffer.from([0xff]), null]) {
+  for (const contents of ['first\n!unsupported', 'first\n# logs\r*.log\r', 'first\n\r',
+    'first\n# comment\0', Buffer.from([0xff]), null]) {
     if (contents) fs.writeFileSync(file, contents);
     else {
       fs.unlinkSync(file);
