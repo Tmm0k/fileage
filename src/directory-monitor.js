@@ -63,6 +63,8 @@ function directoryMonitor(roots, onRecord, {
   let stopped = false;
   // One queued parent per watched directory, regardless of hint volume.
   const pending = new Set();
+  // Local failures and topology changes only invalidate their own root.
+  const retries = new Set();
   let full = true;
   let polling = false;
   let ticks = 0;
@@ -82,7 +84,8 @@ function directoryMonitor(roots, onRecord, {
   }
 
   function schedule() {
-    if (stopped || paused || immediate || delayed || (!scan && !full && !polling && !pending.size)) return;
+    if (stopped || paused || immediate || delayed) return;
+    if (!scan && !full && !polling && !pending.size && !retries.size) return;
     const delay = scan || polling ? 0 : nextScanAt - now();
     if (delay > 0) {
       delayed = clock.setTimeout(() => { delayed = null; schedule(); }, Math.ceil(delay));
@@ -186,6 +189,10 @@ function directoryMonitor(roots, onRecord, {
     return record;
   }
 
+  function retry(state) {
+    retries.add(state);
+  }
+
   function* scanRoot(state, target) {
     // Child names come from directory entries and are already root-relative.
     const prefix = state.absolute.endsWith(path.sep) ? state.absolute : state.absolute + path.sep;
@@ -199,17 +206,17 @@ function directoryMonitor(roots, onRecord, {
       try {
         const stat = fs.lstatSync(absolute, { bigint: true });
         if (!stat.isDirectory()) {
-          if (target) return request();
+          if (target) return retry(state);
           if (!relative) yield diagnostic(state, relative, { code: 'NOT_REGULAR_FILE', message: 'expected a non-symlink directory' });
           continue;
         }
         if (identity && identity !== stat.dev + ':' + stat.ino) {
           inaccessible.add(relative);
-          request();
+          retry(state);
           continue;
         }
         const canonical = state.realpath(absolute);
-        if (target && canonical !== target.canonical) return request();
+        if (target && canonical !== target.canonical) return retry(state);
         if (!relative) state.canonical = canonicalRoot = canonical;
         // A queued directory may have been moved or had an ancestor replaced
         // by a symlink since discovery. Do not walk an aliased subtree.
@@ -235,13 +242,13 @@ function directoryMonitor(roots, onRecord, {
               verifiedBatch = batch;
               if (!stillCurrent()) {
                 inaccessible.add(relative);
-                request();
+                retry(state);
                 break;
               }
             }
             const entry = dir.readSync();
             if (!entry) {
-              if (!stillCurrent()) { inaccessible.add(relative); request(); }
+              if (!stillCurrent()) { inaccessible.add(relative); retry(state); }
               break;
             }
             const child = path.join(relative, entry.name);
@@ -254,7 +261,7 @@ function directoryMonitor(roots, onRecord, {
                 const identity = stats.dev + ':' + stats.ino;
                 folder.children.set(child, identity);
                 if (!target) dirs.push({ relative: child, identity });
-                else if (target.children.get(child) !== identity) request();
+                else if (target.children.get(child) !== identity) retry(state);
               }
               if (stats.isFile()) metadata = { stats };
             } catch (error) {
@@ -284,13 +291,13 @@ function directoryMonitor(roots, onRecord, {
           }
         } catch (error) {
           inaccessible.add(relative);
-          if (missing(error)) request();
+          if (missing(error)) retry(state);
           else yield diagnostic(state, relative, describeError(error, absolute));
         } finally { dir.closeSync(); }
-        if (target && folder.children.size !== target.children.size) request();
+        if (target && folder.children.size !== target.children.size) retry(state);
         if (!inaccessible.has(relative)) state.directories.set(absolute, folder);
       } catch (error) {
-        if (target) request();
+        if (target) retry(state);
         if (!missing(error)) inaccessible.add(relative);
         if (!relative || !missing(error)) yield diagnostic(state, relative, describeError(error, absolute));
       }
@@ -302,7 +309,7 @@ function directoryMonitor(roots, onRecord, {
         if (current === '.' || current === '') return false;
       }
     }
-    if (target && (inaccessible.size || full)) return request();
+    if (target && (inaccessible.size || full || retries.has(state))) return retry(state);
     // A hint and a tick can inspect this parent twice in one generation.
     const members = target && state.directories.get(target.absolute).files;
     for (const [relative, file] of target ? target.files : state.files) {
@@ -323,12 +330,12 @@ function directoryMonitor(roots, onRecord, {
   // Directory timestamps track membership only. Poll uncovered file contents
   // by metadata every tick even when the parent timestamp has not changed.
   function* sweep(state, audit) {
-    if (!state.directories.size || state.errors.size) return request();
+    if (!state.directories.size || state.errors.size) return retry(state);
     for (const folder of state.directories.values()) {
-      if (full) return;
+      if (full || retries.has(state)) return;
       const { absolute, identity } = folder;
       const stat = fs.lstatSync(absolute, { bigint: true });
-      if (!stat.isDirectory() || stat.dev + ':' + stat.ino !== identity) return request();
+      if (!stat.isDirectory() || stat.dev + ':' + stat.ino !== identity) return retry(state);
       if (stat.mtimeNs !== folder.mtimeNs || stat.ctimeNs !== folder.ctimeNs || stat.mode !== folder.mode) {
         yield* scanRoot(state, folder);
       } else {
@@ -338,7 +345,7 @@ function directoryMonitor(roots, onRecord, {
           // replaced by a symlink to the same inode after that ancestor's
           // sweep. Validate containment before attaching or reading children,
           // including the first batch in every cached directory.
-          if (state.realpath(absolute) !== folder.canonical) return request();
+          if (state.realpath(absolute) !== folder.canonical) return retry(state);
           if (uncovered) attach(absolute, stat);
           let verified = batch;
           for (const file of folder.files.values()) {
@@ -346,10 +353,10 @@ function directoryMonitor(roots, onRecord, {
               verified = batch;
               const current = fs.lstatSync(absolute, { bigint: true });
               if (!current.isDirectory() || current.dev !== stat.dev || current.ino !== stat.ino ||
-                  state.realpath(absolute) !== folder.canonical) return request();
+                  state.realpath(absolute) !== folder.canonical) return retry(state);
             }
             const stats = fs.lstatSync(file.absolute, { bigint: true });
-            if (!stats.isFile()) return request();
+            if (!stats.isFile()) return retry(state);
             const record = sample(file, stats);
             // The consumer can pause or change the filesystem on delivery.
             // Revalidate before sampling the next child even in this batch.
@@ -367,41 +374,56 @@ function directoryMonitor(roots, onRecord, {
     const due = polling;
     polling = false;
     if (due) ticks++;
-    if (!full && (!due || ticks % rebuildTicks !== 0)) {
+    if (due && ticks % rebuildTicks === 0) full = true;
+    if (!full) {
       const targets = Array.from(pending);
       pending.clear();
       if (targets.length) auditEvery = 1;
       for (const absolute of targets) {
         for (const state of states) {
+          if (retries.has(state)) continue;
           const folder = state.directories.get(absolute);
           if (folder) yield* scanRoot(state, folder);
-          else if (state.errors.size) request();
+          else if (state.errors.size && state.errors.has(path.relative(state.absolute, absolute))) retry(state);
         }
       }
       if (due && !full) {
-        try {
-          for (const state of states) yield* sweep(state, ticks % auditEvery === 0);
-          auditEvery = Math.min(maxAuditTicks, auditEvery * 2);
-        } catch (error) {
-          if (!error.code) throw error;
-          request();
+        for (const state of states) {
+          if (retries.has(state)) continue;
+          try {
+            yield* sweep(state, ticks % auditEvery === 0);
+          } catch (error) {
+            if (!error.code) throw error;
+            retry(state);
+          }
         }
+        auditEvery = Math.min(maxAuditTicks, auditEvery * 2);
       }
-      if (!full) return;
+      if (!full && !retries.size) return;
       // A partial read in this turn cannot prove membership in the rebuild.
       generation++;
     }
+    const affected = full ? states : Array.from(retries);
+    const retained = full ? [] : states.filter(state => !retries.has(state));
+    retries.clear();
     rebuilding = true;
-    full = false;
-    pending.clear();
-    auditEvery = 1;
-    for (const state of states) yield* scanRoot(state);
+    if (full) {
+      full = false;
+      pending.clear();
+      auditEvery = 1;
+    }
+    for (const state of affected) yield* scanRoot(state);
+
+    // Other roots may still own a shared watch or be waiting to retry it.
+    function stale(key, entry) {
+      return entry.generation !== generation && !retained.some(state => state.directories.has(key));
+    }
     for (const [key, watcher] of watchers) {
-      if (watcher.generation !== generation) detach(key, watcher);
+      if (stale(key, watcher)) detach(key, watcher);
       yield;
     }
     for (const [key, failed] of failedWatches) {
-      if (failed.generation !== generation && !watchers.has(key)) failedWatches.delete(key);
+      if (!watchers.has(key) && stale(key, failed)) failedWatches.delete(key);
       yield;
     }
   }
@@ -458,6 +480,7 @@ function directoryMonitor(roots, onRecord, {
     scan?.return();
     for (const [key, watcher] of watchers) detach(key, watcher);
     failedWatches.clear();
+    retries.clear();
     pending.clear();
     for (const state of states) { state.files.clear(); state.errors.clear(); state.directories.clear(); }
   }

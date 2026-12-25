@@ -10,7 +10,7 @@ const { directoryMonitor } = require('../src/directory-monitor');
 
 // Advance only the requested timer or work queue. Real filesystem observations
 // are independent of host notification order and timer resolution.
-function project(t, count = 2, maxWatchers = 256, onRecord = () => {}) {
+function project(t, count = 2, maxWatchers = 256, onRecord = () => {}, roots = root => [root]) {
   const root = fs.mkdtempSync(join(tmpdir(), 'fileage-reconcile-'));
   const dirs = Array.from({ length: count }, (_, i) => join(root, String(i)));
   for (const dir of dirs) {
@@ -42,7 +42,7 @@ function project(t, count = 2, maxWatchers = 256, onRecord = () => {}) {
     opened.push(path);
     return original(path, ...args);
   };
-  const engine = directoryMonitor([root], record => {
+  const engine = directoryMonitor(roots(root, dirs), record => {
     records.push(record);
     onRecord(record);
   }, {
@@ -290,3 +290,69 @@ function swapOnDelivery(t, named) {
 
 test('polling revalidates immediately after delivering an observation', t => swapOnDelivery(t, false));
 test('named hints revalidate immediately after delivering an observation', t => swapOnDelivery(t, true));
+
+test('a missing root retries independently of named hints and uncovered siblings', t => {
+  const { root, dirs, callbacks, records, opened, poll, drain } = project(t, 2, 1, undefined,
+    (root, dirs) => [join(root, 'missing'), ...dirs]);
+  const missing = join(root, 'missing');
+  assert.deepEqual(records.map(r => r.event), ['missing']);
+  const notify = callbacks.get(dirs[0]);
+  fs.appendFileSync(join(dirs[0], 'file'), 'x');
+  notify('change', 'file');
+  drain();
+  assert.deepEqual(opened, [dirs[0]]);
+  opened.length = 0;
+  fs.appendFileSync(join(dirs[1], 'file'), 'x');
+  poll();
+  assert.deepEqual(opened, []);
+  assert.deepEqual(records.slice(1).map(r => r.path), dirs.map(d => join(d, 'file')));
+  fs.mkdirSync(missing);
+  fs.writeFileSync(join(missing, 'new'), 'x');
+  poll();
+  assert.deepEqual(opened, [missing]);
+  assert.equal(records.at(-1).event, 'created');
+  assert.equal(callbacks.get(dirs[0]), notify);
+});
+
+test('an inaccessible root retains history without invalidating other watches', t => {
+  const { dirs, callbacks, opened, records, poll, drain } = project(t, 2, 256, undefined,
+    (_, dirs) => dirs);
+  const original = fs.opendirSync;
+  const notify = callbacks.get(dirs[0]);
+  fs.opendirSync = (path, ...args) => {
+    if (path === dirs[1]) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return original(path, ...args);
+  };
+  callbacks.get(dirs[1])('change', 'file');
+  drain();
+  poll();
+  assert.deepEqual(records.map(r => r.event), ['error']);
+  assert.deepEqual(opened, []);
+  assert.equal(callbacks.get(dirs[0]), notify);
+  fs.opendirSync = original;
+  fs.appendFileSync(join(dirs[1], 'file'), 'x');
+  poll();
+  assert.deepEqual(opened, [dirs[1]]);
+  assert.equal(records.at(-1).sizeDeltaBytes, 1);
+  fs.rmSync(dirs[1], { recursive: true });
+  poll();
+  assert.equal(callbacks.has(dirs[1]), false);
+  assert.equal(callbacks.get(dirs[0]), notify);
+  assert.deepEqual(opened, [dirs[1]]);
+});
+
+test('a local rebuild preserves shared watches and independent root histories', t => {
+  const { dirs, callbacks, records, drain, opened } = project(t, 2, 256, undefined,
+    (root, dirs) => [root, dirs[0], dirs[1]]);
+  const shared = callbacks.get(dirs[1]);
+  fs.mkdirSync(join(dirs[0], 'nested'));
+  callbacks.get(dirs[0])('rename', 'nested');
+  drain();
+  assert.equal(callbacks.get(dirs[1]), shared);
+  opened.length = 0;
+  fs.appendFileSync(join(dirs[1], 'file'), 'x');
+  shared('change', 'file');
+  drain();
+  assert.deepEqual(opened, [dirs[1], dirs[1]]);
+  assert.deepEqual(records.map(r => [r.event, r.eventCount]), [['changed', 1], ['changed', 1]]);
+});

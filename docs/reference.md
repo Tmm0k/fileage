@@ -359,17 +359,19 @@ symlinks and junctions, are skipped.
 
 Directory trees use the same metadata comparison and output schema as explicit
 file watches. Named notifications normally trigger a read of the affected
-parent directory. Repeated hints coalesce. Ambiguous hints, queue overflow
-and subtree changes can trigger a full scan. The engine limits native
+parent directory. Repeated hints coalesce. Missing or inaccessible paths
+and subtree changes trigger recovery within the affected root. Other roots
+keep their watches and polling schedule. Ambiguous hints and queue overflow
+can still trigger a scan of all roots. The engine limits native
 directory watches to 256 per invocation and retries failed watches after a
 cooldown.
 
 Every second by default, the engine checks directory metadata (including
 modification time, change time and mode) and samples files without native
 coverage. Checking change time helps discover new entries when tools
-restore directory modification timestamps. Cached directories are
-canonicalized before sampling their contents and after a yielded record
-or batch boundary; these checks are best effort on a changing filesystem. It audits covered files every one to four
+restore directory modification timestamps. Both cached and enumerated
+directories are rechecked before reading another child after delivering a
+record or crossing a batch boundary. The engine audits covered files every one to four
 ticks and rebuilds the tree every 30 ticks, even if directory timestamps
 appear unchanged. Missed hints can therefore delay detection, especially
 for new entries on filesystems with coarse directory timestamps. A pending
