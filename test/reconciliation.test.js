@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { basename, join, relative } = require('node:path');
 const { EventEmitter } = require('node:events');
 const { directoryMonitor } = require('../src/directory-monitor');
 
@@ -434,3 +434,20 @@ test('a sibling cannot reuse a parent check after the consumer redirects the roo
     assert.equal(outsideReads, 0);
     assert.equal(records.filter(r => r.event === 'changed').length, 1);
   });
+
+test('rescans preserve each operand label across absolute and relative aliases', t => {
+  const { dirs, callbacks, drain, records } = project(t, 1, 256, undefined,
+    root => [root, relative(process.cwd(), root)]);
+  const file = join(dirs[0], 'file');
+  const other = relative(process.cwd(), file);
+  for (let i = 1; i <= 2; i++) {
+    fs.appendFileSync(file, 'x');
+    // POSIX roots containing '..' retain that spelling for kernel resolution.
+    for (const [path, hint] of callbacks) {
+      if (basename(path) === '0') hint('change', i === 1 ? 'file' : null);
+    }
+    drain();
+    assert.deepEqual(records.splice(0).map(r => [r.path, r.eventCount]),
+      [[file, i], [other, i]]);
+  }
+});

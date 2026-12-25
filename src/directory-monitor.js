@@ -256,10 +256,13 @@ function directoryMonitor(roots, onRecord, {
             }
             const child = path.join(relative, entry.name);
             if (excluded(child, exclude)) { yield; continue; }
-            const full = prefix + child;
+            // The absolute spelling is stable for this root and relative key.
+            // Reuse it across rescans, including when it is also the label.
+            let file = state.files.get(child);
+            const absoluteChild = file?.absolute ?? prefix + child;
             let metadata;
             try {
-              const stats = fs.lstatSync(full, { bigint: true });
+              const stats = fs.lstatSync(absoluteChild, { bigint: true });
               if (stats.isDirectory() && recursive) {
                 const identity = stats.dev + ':' + stats.ino;
                 folder.children.set(child, identity);
@@ -271,13 +274,13 @@ function directoryMonitor(roots, onRecord, {
               if (!missing(error)) {
                 inaccessible.add(child);
                 verifiedBatch = -1;
-                yield diagnostic(state, child, describeError(error, full));
+                yield diagnostic(state, child, describeError(error, absoluteChild));
               }
             }
             if (metadata) {
-              let file = state.files.get(child);
               if (!file) {
-                file = { path: label(state, child), absolute: full };
+                const name = state.root === state.absolute ? absoluteChild : label(state, child);
+                file = { path: name, absolute: absoluteChild };
                 state.files.set(child, file);
               }
               file.generation = generation;
