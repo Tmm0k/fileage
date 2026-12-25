@@ -503,3 +503,35 @@ test('dev is opt-in and explicitly watched preset roots keep independent rules',
     assert.deepEqual(records.map(r => r.path), Array(enabled ? 1 : 2).fill(join(root, 'node_modules', 'file')));
   }
 });
+
+test('a denied first scan retries without probing or freezing missing ignore rules', t => {
+  const lstat = fs.lstatSync;
+  let blocked = true;
+  let probes = 0;
+  const denied = () => Object.assign(new Error('denied'), { code: 'EACCES' });
+  t.after(() => { fs.lstatSync = lstat; });
+  const { root, poll, records } = project(t, 0, 0, undefined, root => {
+    const config = join(root, '.fileageignore');
+    const open = fs.opendirSync;
+    fs.opendirSync = (...args) => {
+      if (blocked) throw denied();
+      return open(...args);
+    };
+    fs.lstatSync = (path, ...args) => {
+      if (path === config && blocked) {
+        probes++;
+        throw denied();
+      }
+      return lstat(path, ...args);
+    };
+    return [root];
+  }, { ignoreFiles: true });
+  assert.equal(records.shift().error.code, 'PERMISSION_DENIED');
+  assert.equal(probes, 0);
+  fs.writeFileSync(join(root, '.fileageignore'), '.fileageignore\n*.log');
+  fs.writeFileSync(join(root, 'private.log'), 'hidden');
+  fs.writeFileSync(join(root, 'visible'), 'x');
+  blocked = false;
+  poll();
+  assert.deepEqual(records.map(r => r.path), [join(root, 'visible')]);
+});

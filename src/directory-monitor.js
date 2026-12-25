@@ -238,10 +238,6 @@ function directoryMonitor(roots, onRecord, {
           return current.isDirectory() && current.dev === stat.dev && current.ino === stat.ino &&
             state.realpath(absolute) === canonical;
         }
-        // Cache absence too. Missing roots reach this point on first discovery.
-        if (!relative && ignoreFiles && state.ignore === undefined) {
-          state.ignore = loadIgnore(prefix + '.fileageignore', stillCurrent);
-        }
         attach(absolute, stat);
         const folder = {
           absolute, relative, canonical, identity: stat.dev + ':' + stat.ino,
@@ -263,6 +259,11 @@ function directoryMonitor(roots, onRecord, {
               }
             }
             const entry = dir.readSync();
+            // Even an empty root must be readable before caching its rules
+            // (or their absence). Failed opens and reads use normal recovery.
+            if (!relative && ignoreFiles && state.ignore === undefined) {
+              state.ignore = loadIgnore(prefix + '.fileageignore', stillCurrent);
+            }
             if (!entry) {
               if (!stillCurrent()) { inaccessible.add(relative); retry(state); }
               break;
@@ -306,6 +307,7 @@ function directoryMonitor(roots, onRecord, {
             yield;
           }
         } catch (error) {
+          if (error instanceof IgnoreError) throw error;
           inaccessible.add(relative);
           if (missing(error)) retry(state);
           else yield diagnostic(state, relative, describeError(error, absolute));
