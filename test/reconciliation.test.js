@@ -3,8 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const { tmpdir } = require('node:os');
-const { basename, join, relative } = require('node:path');
+const { basename, dirname, join, relative } = require('node:path');
 const { EventEmitter } = require('node:events');
 const { directoryMonitor } = require('../src/directory-monitor');
 
@@ -33,6 +34,7 @@ function project(t, count = 2, maxWatchers = 256, onRecord = () => {}, roots = r
       time += ms;
       callback();
     }
+    return steps;
   }
   const callbacks = new Map();
   const records = [];
@@ -70,7 +72,7 @@ function project(t, count = 2, maxWatchers = 256, onRecord = () => {}, roots = r
   });
   drain();
   opened.length = 0;
-  function poll() { time += 1000; tick(); drain(); }
+  function poll() { time += 1000; tick(); return drain(); }
   return { root, dirs, callbacks, opened, records, engine, drain, poll };
 }
 
@@ -360,31 +362,106 @@ test('a local rebuild preserves shared watches and independent root histories', 
   assert.deepEqual(records.map(r => [r.event, r.eventCount]), [['changed', 1], ['changed', 1]]);
 });
 
-test('quiet siblings share canonical checks only within a bounded polling batch', t => {
+for (const transient of [true, false]) {
+  test(`polling rejects a ${transient ? 'transient' : 'persistent'} sibling parent redirect by another process`, t => {
+    const realpath = fs.realpathSync;
+    const lstat = fs.lstatSync;
+    let redirected = false;
+    let parent, outside, sibling;
+    const reads = [];
+
+    // Synchronize an independent writer at syscall boundaries. Both lookups
+    // return real results, even if the writer restores the tree before delivery.
+    function redirect(enable) {
+      execFileSync(process.execPath, ['-e', `
+        const fs = require('node:fs');
+        const [parent, outside, sibling, action] = process.argv.slice(1);
+        const file = require('node:path').join(outside, sibling, 'file');
+        if (action === 'move') {
+          fs.renameSync(parent, outside);
+          fs.symlinkSync(outside, parent, 'junction');
+          fs.appendFileSync(file, 'external-only');
+        } else {
+          fs.truncateSync(file, 1);
+          fs.utimesSync(file, 1000, 1000);
+          fs.unlinkSync(parent);
+          fs.renameSync(outside, parent);
+          fs.utimesSync(require('node:path').dirname(parent), 1000, 1000);
+        }
+      `, parent, outside, sibling, enable ? 'move' : 'restore']);
+      redirected = enable;
+    }
+    function afterLookup() {
+      if (transient && redirected) redirect(false);
+    }
+    t.after(() => {
+      fs.realpathSync = realpath;
+      fs.lstatSync = lstat;
+      if (outside) fs.rmSync(outside, { recursive: true, force: true });
+    });
+    fs.realpathSync = Object.assign(function (...args) {
+      const result = realpath(...args);
+      afterLookup();
+      return result;
+    }, realpath);
+    const { poll, records } = project(t, 2, 0, undefined, (root, dirs) => {
+      parent = join(root, 'parent');
+      outside = root + '-outside';
+      fs.mkdirSync(parent);
+      for (const dir of dirs) {
+        fs.utimesSync(join(dir, 'file'), 1000, 1000);
+        fs.renameSync(dir, join(parent, basename(dir)));
+      }
+      return [root];
+    });
+    let siblings = 0;
+    fs.lstatSync = (path, ...args) => {
+      if ((path === join(parent, '0') || path === join(parent, '1')) && ++siblings === 2) {
+        sibling = basename(path);
+        redirect(true);
+        return lstat(path, ...args);
+      }
+      const result = lstat(path, ...args);
+      if (redirected && basename(path) === 'file') reads.push(realpath(path));
+      afterLookup();
+      return result;
+    };
+    poll();
+    assert.ok(sibling, 'must reach the second sibling');
+    assert.equal(redirected, !transient);
+    if (redirected) redirect(false);
+    poll();
+    assert.deepEqual(reads, []);
+    if (transient) assert.deepEqual(records, []);
+    else assert.deepEqual(records.map(r => [r.event, r.sizeBytes]),
+      [['deleted', null], ['deleted', null], ['created', 1], ['created', 1]]);
+  });
+}
+
+test('polling validates every quiet sibling before reading its files', t => {
   const realpath = fs.realpathSync;
   const lstat = fs.lstatSync;
   const reads = new Set();
-  let resolutions = 0;
+  const verified = new Set();
   fs.realpathSync = Object.assign(function (...args) {
-    resolutions++;
+    verified.add(args[0]);
     return realpath(...args);
   }, realpath);
   t.after(() => { fs.realpathSync = realpath; fs.lstatSync = lstat; });
   const { dirs, poll, records } = project(t, 96, 0);
   fs.lstatSync = (path, ...args) => {
+    if (basename(path) === 'file') assert.ok(verified.has(dirname(path)));
     reads.add(path);
     return lstat(path, ...args);
   };
-  resolutions = 0;
-  poll();
+  verified.clear();
+  // The 96 files and 97 directories must consume at least four 64-step batches.
+  assert.ok(poll() >= 4);
   assert.equal(records.length, 0);
   for (const dir of dirs) {
     assert.ok(reads.has(dir));
     assert.ok(reads.has(join(dir, 'file')));
   }
-  // A sweep crosses multiple batches, even with no emitted records.
-  assert.ok(resolutions >= 3);
-  if (process.platform !== 'win32') assert.ok(resolutions < dirs.length / 2);
 });
 
 test('polling distinguishes same-size writes, replacements and renames', t => {

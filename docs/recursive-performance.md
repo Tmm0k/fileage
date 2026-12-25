@@ -113,16 +113,16 @@ These isolated timings exclude scheduling, comparisons and periodic rebuilds.
 With 256 native handles, at least 22,440 files still need polling every tick.
 Parent timestamps cannot establish whether an existing file was overwritten.
 
-During a cached POSIX sweep, a fully resolved sibling verifies the common
-parent prefix within one synchronous batch. Each directory still requires
-a non-symlink lstat and matching device, inode and membership stamps.
-A changed file in a sibling that reused the prefix requires a fresh canonical
-check before emission. No prefix check carries over a batch, record delivery,
-directory rescan or watcher attachment. Windows retains individual path
-resolution for junctions and other reparse points.
+Every cached directory is checked against its canonical path before sampling
+children, including siblings in the same synchronous batch. Another process
+can move an ancestor and redirect its old name through a symlink while the
+directory device and inode still match. Checking only after a changed sample
+can miss a transient redirect. The monitor repeats containment checks after
+delivery and across batch boundaries. These checks are best effort on a
+changing filesystem.
 
 Quiet files use the same BigInt comparison as emitted observations, avoiding
 record preparation and a wall-clock read. They still consume one unit of
 the 64-step batch budget. The polling interval, covered audit cadence and
-30-tick full reconciliation remain unchanged. Trees with few siblings,
-frequent topology changes or persistent errors may benefit less.
+30-tick full reconciliation remain unchanged. Frequent topology changes
+or persistent errors may reduce the benefit.
