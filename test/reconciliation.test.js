@@ -273,7 +273,10 @@ function swapOnDelivery(t, named) {
     return;
   }
   fs.writeFileSync(join(dir, 'other'), 'a');
+  // Establish both entries even if creation shares the baseline timestamp.
+  fs.utimesSync(dir, 1000, 1000);
   poll();
+  assert.deepEqual(records.map(r => [r.event, r.path]), [['created', join(dir, 'other')]]);
   records.length = 0;
   for (const name of ['file', 'other']) fs.appendFileSync(join(dir, name), 'x');
   if (named) {
