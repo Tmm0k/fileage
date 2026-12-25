@@ -71,6 +71,19 @@ initial metadata. A monitoring-ready message appears on stderr after the first
 scan. Add `--json` to stream NDJSON (redirect logs outside the watched tree).
 These are observed file changes, not a record of an agent's commands, thoughts or writes.
 
+Use the optional [dev preset](docs/reference.md#optional-dev-preset) to skip
+common dependency, version-control and cache directories such as
+`node_modules/`, `.git/` and `.venv/`. It leaves regular files and project
+outputs such as `build/` and `dist/` visible by default.
+
+```sh
+fileage --watch --recursive --ignore-preset dev .
+fileage --watch --recursive --ignore-preset dev --exclude dist --json .
+```
+
+The preset adds to your project's rules. `--no-ignore` bypasses only the
+ignore file, keeping the selected preset and explicit exclusions.
+
 To share project exclusions, create a UTF-8 `.fileageignore` directly in the
 directory you watch. For example, save this in your project root and run
 the commands below from there.
