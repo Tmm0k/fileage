@@ -33,10 +33,9 @@ stamps (mtime, ctime and mode) each tick, read uncovered files even if the paren
 and back off covered file audits through one, two and four ticks. Hints reset
 the audit interval. Every 30 ticks, rebuild even without a visible change.
 This bounds the number of ticks before rediscovery when directory timestamps
-are unreliable. A tick may be delayed by backpressure or an unfinished pass. Before reading cached
-file metadata, verify the directory canonical path, including the first
-batch and after yielding a record. This prevents observations from a cached
-subtree through a replaced ancestor symlink.
+are unreliable. A tick may be delayed by backpressure or an unfinished pass. Before sampling cached files, verify directory identity and containment.
+The checks apply on the first batch, after a batch boundary and after
+delivering a record. They are best effort on a changing filesystem.
 
 ## Reproducing the isolated edit
 
@@ -104,3 +103,26 @@ environment returned EMFILE and was not independently benchmarked.
 The extra CPU cost is a trade-off for boundary correctness; a further
 profile on a non-sandboxed system is recommended before release. Do not
 remove the containment check to obtain a lower benchmark number.
+
+## Idle polling cost (#40)
+
+On macOS ARM64 with Node 22.14.0, warm, synchronous passes over the
+25,000-file fixture spent roughly 31–35 ms of CPU reading file metadata,
+3–4 ms reading 2,500 directory stamps and 12–14 ms resolving their paths.
+These isolated timings exclude scheduling, comparisons and periodic rebuilds.
+With 256 native handles, at least 22,440 files still need polling every tick.
+Parent timestamps cannot establish whether an existing file was overwritten.
+
+During a cached POSIX sweep, a fully resolved sibling verifies the common
+parent prefix within one synchronous batch. Each directory still requires
+a non-symlink lstat and matching device, inode and membership stamps.
+A changed file in a sibling that reused the prefix requires a fresh canonical
+check before emission. No prefix check carries over a batch, record delivery,
+directory rescan or watcher attachment. Windows retains individual path
+resolution for junctions and other reparse points.
+
+Quiet files use the same BigInt comparison as emitted observations, avoiding
+record preparation and a wall-clock read. They still consume one unit of
+the 64-step batch budget. The polling interval, covered audit cadence and
+30-tick full reconciliation remain unchanged. Trees with few siblings,
+frequent topology changes or persistent errors may benefit less.
