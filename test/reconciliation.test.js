@@ -359,3 +359,78 @@ test('a local rebuild preserves shared watches and independent root histories', 
   assert.deepEqual(opened, [dirs[1], dirs[1]]);
   assert.deepEqual(records.map(r => [r.event, r.eventCount]), [['changed', 1], ['changed', 1]]);
 });
+
+test('quiet siblings share canonical checks only within a bounded polling batch', t => {
+  const realpath = fs.realpathSync;
+  const lstat = fs.lstatSync;
+  const reads = new Set();
+  let resolutions = 0;
+  fs.realpathSync = Object.assign(function (...args) {
+    resolutions++;
+    return realpath(...args);
+  }, realpath);
+  t.after(() => { fs.realpathSync = realpath; fs.lstatSync = lstat; });
+  const { dirs, poll, records } = project(t, 96, 0);
+  fs.lstatSync = (path, ...args) => {
+    reads.add(path);
+    return lstat(path, ...args);
+  };
+  resolutions = 0;
+  poll();
+  assert.equal(records.length, 0);
+  for (const dir of dirs) {
+    assert.ok(reads.has(dir));
+    assert.ok(reads.has(join(dir, 'file')));
+  }
+  // A sweep crosses multiple batches, even with no emitted records.
+  assert.ok(resolutions >= 3);
+  if (process.platform !== 'win32') assert.ok(resolutions < dirs.length / 2);
+});
+
+test('polling distinguishes same-size writes, replacements and renames', t => {
+  const { dirs, poll, records } = project(t, 3, 0);
+  const first = join(dirs[0], 'file');
+  const second = join(dirs[1], 'file');
+  const third = join(dirs[2], 'file');
+  const old = new Date('2020-01-01T00:00:00Z');
+  for (const file of [first, second, third]) fs.utimesSync(file, old, old);
+  poll();
+  records.length = 0;
+  poll();
+  fs.writeFileSync(first, 'b');
+  fs.utimesSync(first, 1600000000, 1600000000);
+  const temp = join(dirs[1], 'temp');
+  fs.writeFileSync(temp, 'c');
+  fs.utimesSync(temp, old, old);
+  fs.renameSync(temp, second);
+  fs.renameSync(third, join(dirs[2], 'renamed'));
+  for (const dir of dirs.slice(1)) fs.utimesSync(dir, old, old);
+  poll();
+  assert.deepEqual(records.map(r => [r.path, r.event]).sort(),
+    [[first, 'changed'], [second, 'replaced'], [third, 'deleted'], [join(dirs[2], 'renamed'), 'created']].sort());
+  assert.equal(records.find(r => r.path === first).sizeDeltaBytes, 0);
+});
+
+test('a sibling cannot reuse a parent check after the consumer redirects the root',
+  { skip: process.platform === 'win32' }, t => {
+    let moved = false;
+    const { root, dirs, poll, records } = project(t, 2, 0, record => {
+      if (moved || record.event !== 'changed') return;
+      moved = true;
+      fs.renameSync(root, root + '-outside');
+      fs.symlinkSync(root + '-outside', root);
+    });
+    t.after(() => fs.rmSync(root + '-outside', { recursive: true, force: true }));
+    const lstat = fs.lstatSync;
+    let outsideReads = 0;
+    fs.lstatSync = (path, ...args) => {
+      if (moved && dirs.some(dir => path === join(dir, 'file'))) outsideReads++;
+      return lstat(path, ...args);
+    };
+    t.after(() => { fs.lstatSync = lstat; });
+    for (const dir of dirs) fs.appendFileSync(join(dir, 'file'), 'x');
+    poll();
+    assert.ok(moved);
+    assert.equal(outsideReads, 0);
+    assert.equal(records.filter(r => r.event === 'changed').length, 1);
+  });
