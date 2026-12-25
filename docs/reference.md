@@ -421,6 +421,9 @@ root uses only its own ignore file, even if another operand covers it.
 Rules are compiled once when the root can first be read, including a
 trailing-separator root created after startup. A missing configuration is
 also remembered. An inaccessible root is retried before loading its rules.
+On POSIX this includes directories that allow listing names but deny
+search permission to look up their entries. When the root is accessible,
+an unreadable ignore file remains a fatal configuration error.
 Restart to pick up edits, additions or removals, even after
 a root disappears and returns. The ignore file itself can emit events unless
 a rule matches it. Invalid UTF-8, invalid patterns, unreadable files and

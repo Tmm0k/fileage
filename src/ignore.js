@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
-const { sep } = require('node:path');
+const { dirname, sep } = require('node:path');
 
 const star = Symbol('*');
 const any = Symbol('?');
@@ -95,6 +95,12 @@ function loadIgnore(filename, rootIsCurrent) {
       fs.closeSync(fd);
     }
   } catch (error) {
+    // A POSIX directory can be readable without permitting child lookups.
+    // Let the monitor retry an inaccessible root without caching any rules.
+    // If search works, the configuration failure itself remains fatal.
+    if (process.platform !== 'win32' && (error.code === 'EACCES' || error.code === 'EPERM')) {
+      fs.accessSync(dirname(filename), fs.constants.X_OK);
+    }
     throw new IgnoreError(`${JSON.stringify(filename)}: ${error.message}`);
   }
 }
