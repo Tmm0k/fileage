@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
+const { loadIgnore, IgnoreError } = require('./ignore');
 const observe = require('./observation');
 const { describeError } = require('./metadata');
 
@@ -41,7 +42,7 @@ function directoryOperand(operand) {
 }
 
 function directoryMonitor(roots, onRecord, {
-  recursive = false, exclude = [], initial = false, pollMs = 1000,
+  recursive = false, ignoreFiles = false, exclude = [], initial = false, pollMs = 1000,
   watch = fs.watch, maxWatchers = 256, onReady, onError,
   clock = globalThis, now = () => performance.now(),
 } = {}) {
@@ -135,7 +136,12 @@ function directoryMonitor(roots, onRecord, {
           });
           if (applicable.length && applicable.every(state => {
             const parts = path.relative(state.absolute, affected).split(path.sep);
-            return parts.some((_, i) => excluded(parts.slice(0, i + 1).join(path.sep), exclude));
+            return parts.some((_, i) => {
+              const child = parts.slice(0, i + 1).join(path.sep);
+              // A named hint does not tell us the final component's type.
+              // Reconcile ambiguous directory-only matches (including deletions).
+              return excluded(child, exclude) || state.ignore?.(child, i < parts.length - 1);
+            });
           })) return;
         }
         if (typeof filename !== 'string' || !filename || filename === '.' ||
@@ -221,6 +227,15 @@ function directoryMonitor(roots, onRecord, {
         // A queued directory may have been moved or had an ancestor replaced
         // by a symlink since discovery. Do not walk an aliased subtree.
         if (path.relative(path.join(canonicalRoot, relative), canonical) !== '') continue;
+        function stillCurrent() {
+          const current = fs.lstatSync(absolute, { bigint: true });
+          return current.isDirectory() && current.dev === stat.dev && current.ino === stat.ino &&
+            state.realpath(absolute) === canonical;
+        }
+        // Cache absence too. Missing roots reach this point on first discovery.
+        if (!relative && ignoreFiles && state.ignore === undefined) {
+          state.ignore = loadIgnore(prefix + '.fileageignore', stillCurrent);
+        }
         attach(absolute, stat);
         const folder = {
           absolute, relative, canonical, identity: stat.dev + ':' + stat.ino,
@@ -230,11 +245,6 @@ function directoryMonitor(roots, onRecord, {
         const dir = fs.opendirSync(absolute);
         try {
           let verifiedBatch = -1;
-          function stillCurrent() {
-            const current = fs.lstatSync(absolute, { bigint: true });
-            return current.isDirectory() && current.dev === stat.dev && current.ino === stat.ino &&
-              state.realpath(absolute) === canonical;
-          }
           for (;;) {
             // A paused/yielded scan may hold a handle to a directory that was
             // renamed or replaced. Avoid sampling children via its new path.
@@ -252,12 +262,12 @@ function directoryMonitor(roots, onRecord, {
               break;
             }
             const child = path.join(relative, entry.name);
-            if (excluded(child, exclude)) { yield; continue; }
+            if (excluded(child, exclude) || state.ignore?.(child, false)) { yield; continue; }
             const full = prefix + child;
             let metadata;
             try {
               const stats = fs.lstatSync(full, { bigint: true });
-              if (stats.isDirectory() && recursive) {
+              if (stats.isDirectory() && recursive && !state.ignore?.(child, true)) {
                 const identity = stats.dev + ':' + stats.ino;
                 folder.children.set(child, identity);
                 if (!target) dirs.push({ relative: child, identity });
@@ -297,6 +307,7 @@ function directoryMonitor(roots, onRecord, {
         if (target && folder.children.size !== target.children.size) retry(state);
         if (!inaccessible.has(relative)) state.directories.set(absolute, folder);
       } catch (error) {
+        if (error instanceof IgnoreError) throw error;
         if (target) retry(state);
         if (!missing(error)) inaccessible.add(relative);
         if (!relative || !missing(error)) yield diagnostic(state, relative, describeError(error, absolute));

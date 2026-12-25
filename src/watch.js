@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { IgnoreError } = require('./ignore');
 const startMonitor = require('./project-monitor');
 
 function humanLine(record) {
@@ -31,7 +32,7 @@ function monitor(paths, json, output, options, onOutputError) {
   };
 }
 
-function runWatch(paths, json, { recursive, initial, exclude } = {}) {
+function runWatch(paths, json, { recursive, initial, exclude, noIgnore } = {}) {
   // Redirected stdout can write synchronously on Windows. Keep blocking writes
   // off the event loop so a stalled reader cannot prevent signal handling.
   const output = process.platform === 'win32' && !process.stdout.isTTY
@@ -39,7 +40,7 @@ function runWatch(paths, json, { recursive, initial, exclude } = {}) {
     : process.stdout;
   const stop = monitor(paths, json, output, {
     // The CLI's boolean "watch" flag must never replace the fs.watch factory.
-    recursive, initial, exclude, directories: true, onError: fail,
+    recursive, initial, exclude, ignoreFiles: !noIgnore, directories: true, onError: fail,
     onDirectoryReady: count => console.error(
       `fileage: monitoring ready (${count} directory root${count === 1 ? '' : 's'}, ${recursive ? 'recursive' : 'non-recursive'})`),
   }, fail);
@@ -61,7 +62,8 @@ function runWatch(paths, json, { recursive, initial, exclude } = {}) {
     if (stopped) return;
     if (['EPIPE', 'ECONNRESET'].includes(error.code)) finish(0);
     else {
-      console.error(`fileage: output: ${error.message}`);
+      const source = error instanceof IgnoreError ? 'ignore configuration' : 'output';
+      console.error(`fileage: ${source}: ${error.message}`);
       finish(1);
     }
   }

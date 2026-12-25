@@ -21,6 +21,7 @@ Modes:
 Options:
   --recursive       Watch nested directories (only with --watch).
   --exclude <path>  Skip a basename or root-relative path; repeatable.
+  --no-ignore       Skip root .fileageignore files (only with --watch).
   --initial         Emit initial directory file records (only with --watch).
   --json            Output machine-readable JSON (NDJSON for --watch).
   --duration <ms>   --active observation window (default: 5000).
@@ -47,6 +48,8 @@ Notes:
   For --active, interval <= duration. For --wait, interval <= quiet < timeout.
   The default interval shortens to fit shorter windows.
   --wait allows missing files to appear before the timeout.
+  Directory watches load each root .fileageignore once (*, ?, **).
+  --exclude stays literal and applies even with --no-ignore.
   Directory snapshots are quiet unless --initial; readiness goes to stderr.
   Use a trailing separator for a directory that does not exist yet.
   Observed changes do not prove a process is still writing.
@@ -124,7 +127,7 @@ function parse(args) {
       const value = args[index++];
       if (!/^[0-9]+$/.test(value)) return null;
       timing[flag.slice(2) + 'Ms'] = Number(value);
-    } else if (!['--watch', '--json', '--active', '--wait', '--recursive', '--initial'].includes(flag)) {
+    } else if (!['--watch', '--json', '--active', '--wait', '--recursive', '--initial', '--no-ignore'].includes(flag)) {
       return null;
     }
     flags.add(flag);
@@ -139,8 +142,9 @@ function parse(args) {
   if ([active, watch, wait].filter(Boolean).length > 1) return null;
   const recursive = flags.has('--recursive');
   const initial = flags.has('--initial');
-  if (!watch && (recursive || initial || exclude.length)) return null;
-  const options = { paths, active, watch, wait, json: flags.has('--json'), recursive, initial, exclude };
+  const noIgnore = flags.has('--no-ignore');
+  if (!watch && (noIgnore || recursive || initial || exclude.length)) return null;
+  const options = { paths, active, watch, wait, json: flags.has('--json'), recursive, initial, exclude, noIgnore };
   if (!active && !wait) return Object.keys(timing).length ? null : options;
   try {
     return { ...options, ...normalizeOptions(wait ? 'wait' : 'active', timing) };
