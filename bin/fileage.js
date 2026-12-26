@@ -7,6 +7,7 @@ const { version } = require('../package.json');
 const formatAge = require('../src/format-age');
 
 const usage = `Usage: fileage [options] [--] <path>...
+       fileage watch [options] [--] [<path>...]
        fileage --help
        fileage --version
 
@@ -14,18 +15,23 @@ Check file modification age, monitor changes, or wait for quiet.
 
 Modes:
   (default)         Show time since the last modification timestamp.
-  --watch           Monitor files or directories (Ctrl+C to stop).
+  watch             Monitor projects (default: ., recursive, dev preset).
+  --watch           Legacy watch mode (explicit paths, non-recursive).
   --active          Check for activity during an observation window.
   --wait            Wait until all requested files are quiet together.
 
 Options:
-  --recursive       Watch nested directories (only with --watch).
+  --recursive       Watch nested directories (watch modes only).
+  --no-recursive    Watch immediate files only (watch subcommand only).
+  --all             Disable dev preset (watch subcommand only).
   --exclude <path>  Skip a basename or root-relative path; repeatable.
   --ignore-preset dev  Skip common dependency, VCS and cache directories.
   --no-ignore       Skip .fileageignore only, keeping presets and --exclude.
-  --initial         Emit initial directory file records (only with --watch).
-  --json            Output machine-readable JSON (NDJSON for --watch).
+  --initial         Emit initial directory file records (watch modes only).
+  --json            Output machine-readable JSON (NDJSON for watch modes).
+  -j                Alias for --json (watch subcommand only).
   --output <path>   Also write watch events to a new log file.
+  -o <path>         Alias for --output (watch subcommand only).
   --append          Append to an existing log (requires --output).
   --overwrite       Replace an existing log (requires --output).
   --duration <ms>   --active observation window (default: 5000).
@@ -40,11 +46,15 @@ Examples:
   fileage report.csv
   fileage report.csv app.log
   fileage --json report.csv
+  fileage watch
+  fileage watch src/
+  fileage watch app.log
+  fileage watch -o activity.log
+  fileage watch -j -o activity.ndjson
+  fileage watch --all
+  fileage watch --no-recursive ./output/
+  fileage -- watch
   fileage --watch app.log
-  fileage --watch ./output/
-  fileage --watch --recursive --ignore-preset dev .
-  fileage --watch --recursive --json --output activity.ndjson .
-  fileage --watch --recursive --exclude node_modules --exclude .git .
   fileage --active --duration 10000 app.log
   fileage --wait --quiet 3000 report.csv
 
@@ -55,7 +65,11 @@ Notes:
   The default interval shortens to fit shorter windows.
   --wait allows missing files to appear before the timeout.
   Directory watches load each root .fileageignore once (*, ?, **).
-  --ignore-preset and --no-ignore require --watch. --exclude stays literal.
+  --all only disables the dev preset; --no-ignore skips .fileageignore.
+  --exclude stays literal and applies even with --all and --no-ignore.
+  --all conflicts with --ignore-preset dev; --no-recursive with --recursive.
+  Legacy --watch keeps its defaults; explicit file operands are unchanged.
+  Use fileage -- watch or fileage ./watch to inspect a file named watch.
   Directory snapshots are quiet unless --initial; readiness goes to stderr.
   --output is watch-only; existing logs require --append or --overwrite.
   Built-in logs are excluded from monitoring; shell redirection is not.
@@ -66,15 +80,15 @@ Notes:
 
 Exit codes:
   Age:       0 all paths succeed, 1 error.
-  --watch:   0 closed output pipe, 1 invalid usage/fatal error.
+  watch/--watch: 0 closed output pipe, 1 invalid usage/fatal error.
   --active:  0 activity observed, 1 all quiet, 2 unknown/error.
   --wait:    0 quiet, 1 timeout, 2 error.
   Monitoring: 130 interrupted (SIGINT), 143 terminated (SIGTERM).
-  Failed stdout delivery: age 1, --active/--wait 2; --watch 0 on a closed
+  Failed stdout delivery: age 1, --active/--wait 2; watch 0 on a closed
   pipe, otherwise 1.
 
 JSON: age/--active return arrays; --wait returns one object;
-      --watch returns one event per line.`;
+      --watch and watch return one event per line.`;
 
 // Use explicit writes: Console can suppress stdout errors (including EPIPE).
 // Keep the error listener installed until process exit, since a write can report
@@ -119,6 +133,8 @@ function report(paths, json) {
 }
 
 function parse(args) {
+  const watchCommand = args[0] === 'watch';
+  if (watchCommand) args = args.slice(1);
   const flags = new Set();
   const timing = {};
   const exclude = [];
@@ -126,7 +142,13 @@ function parse(args) {
   let outputPath;
   let index = 0;
   while (index < args.length && args[index].startsWith('-') && args[index] !== '--') {
-    const flag = args[index++];
+    let flag = args[index++];
+    if (watchCommand) {
+      if (flag === '-j') flag = '--json';
+      if (flag === '-o') flag = '--output';
+      if (flag === '--watch') return null;
+    }
+    if (!watchCommand && ['--all', '--no-recursive'].includes(flag)) return null;
     if (flag === '--exclude') {
       const value = args[index++];
       if (!value || value.startsWith('-') || !validExclude(value)) return null;
@@ -144,20 +166,25 @@ function parse(args) {
       const value = args[index++];
       if (!/^[0-9]+$/.test(value)) return null;
       timing[flag.slice(2) + 'Ms'] = Number(value);
-    } else if (!['--watch', '--json', '--active', '--wait', '--recursive', '--initial', '--no-ignore', '--append', '--overwrite'].includes(flag)) {
+    } else if (!['--watch', '--json', '--active', '--wait', '--recursive', '--initial', '--no-ignore', '--append', '--overwrite', '--all', '--no-recursive'].includes(flag)) {
       return null;
     }
     flags.add(flag);
   }
   const literal = args[index] === '--';
   const paths = args.slice(literal ? index + 1 : index);
+  if (watchCommand && !literal && !paths.length) paths.push('.');
   if (!paths.length || paths.some(path => !path || (!literal && path.startsWith('-')))) return null;
 
   const active = flags.has('--active');
-  const watch = flags.has('--watch');
+  const watch = watchCommand || flags.has('--watch');
   const wait = flags.has('--wait');
   if ([active, watch, wait].filter(Boolean).length > 1) return null;
-  const recursive = flags.has('--recursive');
+  const all = flags.has('--all');
+  const noRecursive = flags.has('--no-recursive');
+  if ((all && ignorePreset) || (noRecursive && flags.has('--recursive'))) return null;
+  if (watchCommand && !all) ignorePreset = 'dev';
+  const recursive = !noRecursive && (watchCommand || flags.has('--recursive'));
   const initial = flags.has('--initial');
   const noIgnore = flags.has('--no-ignore');
   const append = flags.has('--append');
@@ -222,7 +249,8 @@ function runFinite(options) {
 }
 
 const args = process.argv.slice(2);
-if (args.length === 1 && args[0] === '--help') {
+if ((args.length === 1 && args[0] === '--help') ||
+    (args.length === 2 && args[0] === 'watch' && args[1] === '--help')) {
   finiteOutput(1)(usage);
 } else if (args.length === 1 && args[0] === '--version') {
   finiteOutput(1)(version);
@@ -232,7 +260,7 @@ if (args.length === 1 && args[0] === '--help') {
     console.error(usage);
     const separator = args.indexOf('--');
     const flags = separator < 0 ? args : args.slice(0, separator);
-    process.exitCode = flags.includes('--active') || flags.includes('--wait') ? 2 : 1;
+    process.exitCode = args[0] !== 'watch' && (flags.includes('--active') || flags.includes('--wait')) ? 2 : 1;
   } else if (options.active || options.wait) {
     runFinite(options);
   } else if (options.watch) {
