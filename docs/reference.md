@@ -343,7 +343,10 @@ Do not redirect stdout or stderr to the built-in log (even via an alias).
 Fileage rejects these collisions before truncating or appending. If stderr
 identifies the log, it exits with status 1 and no diagnostic on either
 stream, because writing to stderr would corrupt the log and writing to
-stdout would corrupt the event stream. Use a separate diagnostics file.
+stdout would corrupt the event stream. On POSIX, this also rejects stderr
+descriptor paths such as `/dev/stderr`, `/dev/fd/2` and
+`/proc/self/fd/2`, including symlink aliases and descriptors that duplicate
+the redirected stderr file. Use a separate diagnostics file.
 Explicit operands that identify the log (including aliases) are rejected
 before truncation, even if another exclusion would otherwise hide them.
 Ambiguous dangling explicit symlinks and operands whose identity cannot be

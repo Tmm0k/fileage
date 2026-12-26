@@ -20,6 +20,42 @@ function canonicalName(filename) {
   return path.join(parent, path.basename(filename));
 }
 
+// POSIX descriptor files can duplicate an open stream even when stat reports
+// a different inode (for example macOS devfs). Identify them without opening
+// them, including leaf symlink chains and Linux's process-specific fd paths.
+function stderrDescriptorAlias(canonical, stderr) {
+  if (process.platform === 'win32') return false;
+  const seen = new Set();
+  const procFd = new RegExp(`^/proc/(?:self|thread-self|${process.pid}(?:/task/\\d+)?)/fd/(\\d+)$`);
+  let current = canonical;
+  for (let i = 0; i < 40 && !seen.has(current); i++) {
+    seen.add(current);
+    if (current === '/dev/stderr') return true;
+    const match = /^\/dev\/fd\/(\d+)$/.exec(current) ||
+      procFd.exec(current);
+    if (match) {
+      const descriptor = Number(match[1]);
+      if (descriptor === 2) return true;
+      if (stderr?.isFile() && Number.isSafeInteger(descriptor) && descriptor <= 0x7fffffff) {
+        try { return identity(stderr, fs.fstatSync(descriptor, { bigint: true })); }
+        catch (error) { if (error.code !== 'EBADF') throw error; }
+      }
+      return false;
+    }
+    const named = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!named?.isSymbolicLink()) return false;
+    const target = fs.readlinkSync(current);
+    // Do not lexically simplify '..' across a symlink in a relative target.
+    try {
+      current = canonicalName(path.isAbsolute(target) ? target : path.dirname(current) + '/' + target);
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return false;
+      throw error;
+    }
+  }
+  return false;
+}
+
 function checkOperands(paths, filename, canonical, stats) {
   for (const operand of paths) {
     let actual;
@@ -53,9 +89,6 @@ function checkOperands(paths, filename, canonical, stats) {
 function openLog(filename, paths, { append, overwrite }) {
   let fd;
   try {
-    if (/[\\/]$/.test(filename) && (process.platform === 'win32' || filename.endsWith('/'))) {
-      throw fail(filename, 'expected a file path, not a directory');
-    }
     // NTFS alternate data streams share a base file's metadata; they are
     // not safe independent log destinations. Also reject device namespaces.
     if (process.platform === 'win32' &&
@@ -70,8 +103,12 @@ function openLog(filename, paths, { append, overwrite }) {
       // A closed stderr descriptor cannot alias an existing log.
       if (error.code !== 'EBADF') throw error;
     }
-    if (stderr?.isFile() && identity(stderr, fs.statSync(canonical, { bigint: true, throwIfNoEntry: false }))) {
+    if (stderrDescriptorAlias(canonical, stderr) ||
+        (stderr?.isFile() && identity(stderr, fs.statSync(canonical, { bigint: true, throwIfNoEntry: false })))) {
       throw new StderrCollisionError(`${JSON.stringify(filename)}: log also receives redirected stderr`);
+    }
+    if (/[\\/]$/.test(filename) && (process.platform === 'win32' || filename.endsWith('/'))) {
+      throw fail(filename, 'expected a file path, not a directory');
     }
     if (path.basename(canonical).toLowerCase() === '.fileageignore') {
       throw fail(filename, 'the ignore configuration cannot be used as a log');

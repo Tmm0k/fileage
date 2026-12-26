@@ -414,3 +414,59 @@ test('separate redirected stderr receives diagnostics while stdout and logging r
     fs.closeSync(fd);
   }
 });
+
+test('POSIX stderr descriptor paths and symlink aliases never contaminate the redirected log', t => {
+  if (process.platform === 'win32') return t.skip('POSIX descriptor paths');
+  const root = fixture(t);
+  const log = path.join(root, 'activity.ndjson');
+  const prior = Buffer.from('{"previous":true}');
+  fs.writeFileSync(path.join(root, 'source'), 'data');
+  const direct = ['/dev/stderr', '/dev/fd/2', '/dev/./fd/2',
+    '/proc/self/fd/2', '/proc/thread-self/fd/2'].filter(name => fs.existsSync(name));
+  if (!direct.length) return t.skip('No descriptor paths available');
+  // Exercise both an absolute symlink and a relative leaf symlink chain.
+  fs.symlinkSync(direct[0], path.join(root, 'descriptor'));
+  fs.symlinkSync('descriptor', path.join(root, 'alias'));
+  fs.symlinkSync(root, path.join(root, 'parent'));
+  const destinations = [...direct, 'descriptor', './alias', 'parent/alias'];
+  for (const destination of destinations) {
+    for (const mode of ['--append', '--overwrite', null]) {
+      fs.writeFileSync(log, prior);
+      const fd = fs.openSync(log, 'r+');
+      try {
+        const result = spawnSync(process.execPath,
+          [cli, '--watch', '--json', '--initial', '--output', destination, ...(mode ? [mode] : []), 'source'],
+          { cwd: root, stdio: ['ignore', 'pipe', fd], encoding: 'utf8', timeout: 12000 });
+        assert.ifError(result.error);
+        assert.equal(result.status, 1, `${destination} ${mode}`);
+        assert.equal(result.stdout, '', `${destination} ${mode}`);
+        assert.deepEqual(fs.readFileSync(log), prior, `${destination} ${mode}`);
+      } finally { fs.closeSync(fd); }
+    }
+  }
+});
+
+test('a duplicated stderr descriptor also cannot contaminate the log', t => {
+  if (process.platform === 'win32') return t.skip('POSIX descriptor paths');
+  const root = fixture(t);
+  const log = path.join(root, 'activity.ndjson');
+  const prior = Buffer.from('{"previous":true}\n');
+  fs.writeFileSync(path.join(root, 'source'), 'data');
+  const destinations = ['/dev/fd/3', '/proc/self/fd/3'].filter(name => fs.existsSync(path.dirname(name)));
+  if (!destinations.length) return t.skip('No descriptor directories available');
+  for (const destination of destinations) {
+    for (const mode of ['--append', '--overwrite']) {
+      fs.writeFileSync(log, prior);
+      const fd = fs.openSync(log, 'a');
+      try {
+        const result = spawnSync(process.execPath,
+          [cli, '--watch', '--json', '--initial', '--output', destination, mode, 'source'],
+          { cwd: root, stdio: ['ignore', 'pipe', fd, fd], encoding: 'utf8', timeout: 12000 });
+        assert.ifError(result.error);
+        assert.equal(result.status, 1, `${destination} ${mode}`);
+        assert.equal(result.stdout, '');
+        assert.deepEqual(fs.readFileSync(log), prior, `${destination} ${mode}`);
+      } finally { fs.closeSync(fd); }
+    }
+  }
+});
