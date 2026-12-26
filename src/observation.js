@@ -15,8 +15,10 @@ function transition(previous, current, seenFile) {
     if (!unavailable(previous.error)) return 'recovered';
     return seenFile ? 'recreated' : 'created';
   }
-  const before = previous.stats;
-  const after = current.stats;
+  return compareStats(previous.stats, current.stats);
+}
+
+function compareStats(before, after) {
   if (before.dev !== after.dev || before.ino !== after.ino) return 'replaced';
   if (before.mtimeNs !== after.mtimeNs || before.size !== after.size) return 'changed';
   return null;
@@ -40,3 +42,5 @@ module.exports = function observe(state, metadata, now) {
     eventCount: state.eventCount, error: metadata.error ? { ...metadata.error } : null,
   };
 };
+
+module.exports.compareStats = compareStats;

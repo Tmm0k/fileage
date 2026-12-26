@@ -3,8 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { basename, dirname, join, relative } = require('node:path');
 const { EventEmitter } = require('node:events');
 const { directoryMonitor } = require('../src/directory-monitor');
 
@@ -33,6 +34,7 @@ function project(t, count = 2, maxWatchers = 256, onRecord = () => {}, roots = r
       time += ms;
       callback();
     }
+    return steps;
   }
   const callbacks = new Map();
   const records = [];
@@ -70,7 +72,7 @@ function project(t, count = 2, maxWatchers = 256, onRecord = () => {}, roots = r
   });
   drain();
   const baseline = opened.splice(0);
-  function poll() { time += 1000; tick(); drain(); }
+  function poll() { time += 1000; tick(); return drain(); }
   return { root, dirs, callbacks, opened, baseline, records, engine, drain, poll };
 }
 
@@ -273,7 +275,10 @@ function swapOnDelivery(t, named) {
     return;
   }
   fs.writeFileSync(join(dir, 'other'), 'a');
+  // Establish both entries even if creation shares the baseline timestamp.
+  fs.utimesSync(dir, 1000, 1000);
   poll();
+  assert.deepEqual(records.map(r => [r.event, r.path]), [['created', join(dir, 'other')]]);
   records.length = 0;
   for (const name of ['file', 'other']) fs.appendFileSync(join(dir, name), 'x');
   if (named) {
@@ -355,6 +360,173 @@ test('a local rebuild preserves shared watches and independent root histories', 
   drain();
   assert.deepEqual(opened, [dirs[1], dirs[1]]);
   assert.deepEqual(records.map(r => [r.event, r.eventCount]), [['changed', 1], ['changed', 1]]);
+});
+
+for (const transient of [true, false]) {
+  test(`polling rejects a ${transient ? 'transient' : 'persistent'} sibling parent redirect by another process`, t => {
+    const realpath = fs.realpathSync;
+    const lstat = fs.lstatSync;
+    let redirected = false;
+    let parent, outside, sibling;
+    const reads = [];
+
+    // Synchronize an independent writer at syscall boundaries. Both lookups
+    // return real results, even if the writer restores the tree before delivery.
+    function redirect(enable) {
+      execFileSync(process.execPath, ['-e', `
+        const fs = require('node:fs');
+        const [parent, outside, sibling, action] = process.argv.slice(1);
+        const file = require('node:path').join(outside, sibling, 'file');
+        if (action === 'move') {
+          fs.renameSync(parent, outside);
+          fs.symlinkSync(outside, parent, 'junction');
+          fs.appendFileSync(file, 'external-only');
+        } else {
+          fs.truncateSync(file, 1);
+          fs.utimesSync(file, 1000, 1000);
+          fs.unlinkSync(parent);
+          fs.renameSync(outside, parent);
+          fs.utimesSync(require('node:path').dirname(parent), 1000, 1000);
+        }
+      `, parent, outside, sibling, enable ? 'move' : 'restore']);
+      redirected = enable;
+    }
+    function afterLookup() {
+      if (transient && redirected) redirect(false);
+    }
+    t.after(() => {
+      fs.realpathSync = realpath;
+      fs.lstatSync = lstat;
+      if (outside) fs.rmSync(outside, { recursive: true, force: true });
+    });
+    fs.realpathSync = Object.assign(function (...args) {
+      const result = realpath(...args);
+      afterLookup();
+      return result;
+    }, realpath);
+    const { poll, records } = project(t, 2, 0, undefined, (root, dirs) => {
+      parent = join(root, 'parent');
+      outside = root + '-outside';
+      fs.mkdirSync(parent);
+      for (const dir of dirs) {
+        fs.utimesSync(join(dir, 'file'), 1000, 1000);
+        fs.renameSync(dir, join(parent, basename(dir)));
+      }
+      return [root];
+    });
+    let siblings = 0;
+    fs.lstatSync = (path, ...args) => {
+      if ((path === join(parent, '0') || path === join(parent, '1')) && ++siblings === 2) {
+        sibling = basename(path);
+        redirect(true);
+        return lstat(path, ...args);
+      }
+      const result = lstat(path, ...args);
+      if (redirected && basename(path) === 'file') reads.push(realpath(path));
+      afterLookup();
+      return result;
+    };
+    poll();
+    assert.ok(sibling, 'must reach the second sibling');
+    assert.equal(redirected, !transient);
+    if (redirected) redirect(false);
+    poll();
+    assert.deepEqual(reads, []);
+    if (transient) assert.deepEqual(records, []);
+    else assert.deepEqual(records.map(r => [r.event, r.sizeBytes]),
+      [['deleted', null], ['deleted', null], ['created', 1], ['created', 1]]);
+  });
+}
+
+test('polling validates every quiet sibling before reading its files', t => {
+  const realpath = fs.realpathSync;
+  const lstat = fs.lstatSync;
+  const reads = new Set();
+  const verified = new Set();
+  fs.realpathSync = Object.assign(function (...args) {
+    verified.add(args[0]);
+    return realpath(...args);
+  }, realpath);
+  t.after(() => { fs.realpathSync = realpath; fs.lstatSync = lstat; });
+  const { dirs, poll, records } = project(t, 96, 0);
+  fs.lstatSync = (path, ...args) => {
+    if (basename(path) === 'file') assert.ok(verified.has(dirname(path)));
+    reads.add(path);
+    return lstat(path, ...args);
+  };
+  verified.clear();
+  // The 96 files and 97 directories must consume at least four 64-step batches.
+  assert.ok(poll() >= 4);
+  assert.equal(records.length, 0);
+  for (const dir of dirs) {
+    assert.ok(reads.has(dir));
+    assert.ok(reads.has(join(dir, 'file')));
+  }
+});
+
+test('polling distinguishes same-size writes, replacements and renames', t => {
+  const { dirs, poll, records } = project(t, 3, 0);
+  const first = join(dirs[0], 'file');
+  const second = join(dirs[1], 'file');
+  const third = join(dirs[2], 'file');
+  const old = new Date('2020-01-01T00:00:00Z');
+  for (const file of [first, second, third]) fs.utimesSync(file, old, old);
+  poll();
+  records.length = 0;
+  poll();
+  fs.writeFileSync(first, 'b');
+  fs.utimesSync(first, 1600000000, 1600000000);
+  const temp = join(dirs[1], 'temp');
+  fs.writeFileSync(temp, 'c');
+  fs.utimesSync(temp, old, old);
+  fs.renameSync(temp, second);
+  fs.renameSync(third, join(dirs[2], 'renamed'));
+  for (const dir of dirs.slice(1)) fs.utimesSync(dir, old, old);
+  poll();
+  assert.deepEqual(records.map(r => [r.path, r.event]).sort(),
+    [[first, 'changed'], [second, 'replaced'], [third, 'deleted'], [join(dirs[2], 'renamed'), 'created']].sort());
+  assert.equal(records.find(r => r.path === first).sizeDeltaBytes, 0);
+});
+
+test('a sibling cannot reuse a parent check after the consumer redirects the root',
+  { skip: process.platform === 'win32' }, t => {
+    let moved = false;
+    const { root, dirs, poll, records } = project(t, 2, 0, record => {
+      if (moved || record.event !== 'changed') return;
+      moved = true;
+      fs.renameSync(root, root + '-outside');
+      fs.symlinkSync(root + '-outside', root);
+    });
+    t.after(() => fs.rmSync(root + '-outside', { recursive: true, force: true }));
+    const lstat = fs.lstatSync;
+    let outsideReads = 0;
+    fs.lstatSync = (path, ...args) => {
+      if (moved && dirs.some(dir => path === join(dir, 'file'))) outsideReads++;
+      return lstat(path, ...args);
+    };
+    t.after(() => { fs.lstatSync = lstat; });
+    for (const dir of dirs) fs.appendFileSync(join(dir, 'file'), 'x');
+    poll();
+    assert.ok(moved);
+    assert.equal(outsideReads, 0);
+    assert.equal(records.filter(r => r.event === 'changed').length, 1);
+  });
+
+test('rescans preserve each operand label across absolute and relative aliases', t => {
+  const { dirs, callbacks, drain, records } = project(t, 1, 256, undefined,
+    root => [root, relative(process.cwd(), root)]);
+  const file = join(dirs[0], 'file');
+  const other = relative(process.cwd(), file);
+  for (let i = 1; i <= 2; i++) {
+    fs.appendFileSync(file, 'x');
+    // POSIX roots containing '..' retain that spelling for kernel resolution.
+    for (const [path, hint] of callbacks) {
+      if (basename(path) === '0') hint('change', i === 1 ? 'file' : null);
+    }
+    drain();
+    assert.deepEqual(records.splice(0).map(r => [r.path, r.eventCount]),
+      [[file, i], [other, i]]);
+  }
 });
 
 for (const native of [true, false]) {

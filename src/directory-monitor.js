@@ -66,6 +66,7 @@ function directoryMonitor(roots, onRecord, {
   let scanStartedAt = 0;
   let rebuilding = false;
   let batch = 0;
+  let remaining;
   let paused = false;
   let stopped = false;
   // One queued parent per watched directory, regardless of hint volume.
@@ -241,6 +242,7 @@ function directoryMonitor(roots, onRecord, {
         attach(absolute, stat);
         const folder = {
           absolute, relative, canonical, identity: stat.dev + ':' + stat.ino,
+          dev: stat.dev, ino: stat.ino,
           mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs, mode: stat.mode, files: new Map(), children: new Map(),
         };
         // Use a bounded directory read buffer. Close handles on cancellation too.
@@ -270,10 +272,13 @@ function directoryMonitor(roots, onRecord, {
             }
             const child = path.join(relative, entry.name);
             if (excluded(child, exclude) || ignored(state, child, false)) { yield; continue; }
-            const full = prefix + child;
+            // The absolute spelling is stable for this root and relative key.
+            // Reuse it across rescans, including when it is also the label.
+            let file = state.files.get(child);
+            const absoluteChild = file?.absolute ?? prefix + child;
             let metadata;
             try {
-              const stats = fs.lstatSync(full, { bigint: true });
+              const stats = fs.lstatSync(absoluteChild, { bigint: true });
               if (stats.isDirectory() && recursive && !ignored(state, child, true)) {
                 const identity = stats.dev + ':' + stats.ino;
                 folder.children.set(child, identity);
@@ -285,13 +290,13 @@ function directoryMonitor(roots, onRecord, {
               if (!missing(error)) {
                 inaccessible.add(child);
                 verifiedBatch = -1;
-                yield diagnostic(state, child, describeError(error, full));
+                yield diagnostic(state, child, describeError(error, absoluteChild));
               }
             }
             if (metadata) {
-              let file = state.files.get(child);
               if (!file) {
-                file = { path: label(state, child), absolute: full };
+                const name = state.root === state.absolute ? absoluteChild : label(state, child);
+                file = { path: name, absolute: absoluteChild };
                 state.files.set(child, file);
               }
               file.generation = generation;
@@ -352,20 +357,21 @@ function directoryMonitor(roots, onRecord, {
     if (!state.directories.size || state.errors.size) return retry(state);
     for (const folder of state.directories.values()) {
       if (full || retries.has(state)) return;
-      const { absolute, identity } = folder;
+      const { absolute } = folder;
       const stat = fs.lstatSync(absolute, { bigint: true });
-      if (!stat.isDirectory() || stat.dev + ':' + stat.ino !== identity) return retry(state);
+      if (!stat.isDirectory() || stat.dev !== folder.dev || stat.ino !== folder.ino) return retry(state);
       if (stat.mtimeNs !== folder.mtimeNs || stat.ctimeNs !== folder.ctimeNs || stat.mode !== folder.mode) {
         yield* scanRoot(state, folder);
       } else {
         const uncovered = !watchers.has(absolute);
         if (audit || uncovered) {
-          // lstat on the final component cannot detect an ancestor that was
-          // replaced by a symlink to the same inode after that ancestor's
-          // sweep. Validate containment before attaching or reading children,
-          // including the first batch in every cached directory.
+          const failed = uncovered && failedWatches.get(absolute);
+          const attempt = uncovered && watchers.size < maxWatchers && (!failed || now() >= failed.retryAt);
+          // Another process can redirect a common ancestor between siblings
+          // even within one synchronous batch. A matching directory inode
+          // cannot establish containment through that ancestor.
           if (state.realpath(absolute) !== folder.canonical) return retry(state);
-          if (uncovered) attach(absolute, stat);
+          if (attempt) attach(absolute, stat);
           let verified = batch;
           for (const file of folder.files.values()) {
             if (verified !== batch) {
@@ -376,11 +382,15 @@ function directoryMonitor(roots, onRecord, {
             }
             const stats = fs.lstatSync(file.absolute, { bigint: true });
             if (!stats.isFile()) return retry(state);
-            const record = sample(file, stats);
-            // The consumer can pause or change the filesystem on delivery.
-            // Revalidate before sampling the next child even in this batch.
-            if (record) verified = -1;
-            yield record;
+            // Count unchanged files against the same batch budget without
+            // allocating an observation or suspending the generator per file.
+            if (!observe.compareStats(file.previous.stats, stats)) {
+              if (remaining > 1) remaining--;
+              else yield;
+              continue;
+            }
+            verified = -1;
+            yield sample(file, stats);
           }
         }
       }
@@ -457,7 +467,7 @@ function directoryMonitor(roots, onRecord, {
       }
       // Yield regularly even while traversing large, unchanged trees.
       batch++;
-      for (let i = 0; i < 64 && !stopped && !paused; i++) {
+      for (remaining = 64; remaining > 0 && !stopped && !paused; remaining--) {
         const next = scan.next();
         if (next.done) {
           scan = undefined;
