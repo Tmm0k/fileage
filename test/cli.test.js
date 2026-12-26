@@ -46,7 +46,7 @@ test('help and package version', () => {
     assert.ok(help.includes(heading), `Missing help section: ${heading}`);
   }
   for (const flag of ['--watch', '--active', '--wait', '--json', '--duration',
-    '--interval', '--quiet', '--timeout', '--help', '--version']) {
+    '--interval', '--quiet', '--timeout', '--no-ignore', '--ignore-preset dev', '--help', '--version']) {
     assert.ok(help.includes(flag), `Missing flag: ${flag}`);
   }
   for (const example of ['fileage report.csv', 'fileage --watch app.log',
@@ -340,4 +340,13 @@ test('wait fails on denied metadata access without waiting for timeout', () => {
   const result = invoke(['--wait', '--json', 'secret'], 2, ['-e', script]);
   assert.equal(result.stderr, '');
   assert.equal(JSON.parse(result.stdout).results[0].error.code, 'PERMISSION_DENIED');
+});
+
+test('the dev preset requires watch mode, one flag and an exact preset name', () => {
+  for (const args of [['--ignore-preset', 'dev', '.'], ['--watch', '--ignore-preset'],
+    ['--watch', '--ignore-preset', 'unknown', '.'], ['--watch', '--ignore-preset', 'DEV', '.'],
+    ['--watch', '--ignore-preset', 'dev', '--ignore-preset', 'dev', '.']]) {
+    assert.match(run(args, 1), /Usage:/);
+  }
+  for (const mode of ['--active', '--wait']) assert.match(run([mode, '--ignore-preset', 'dev', '.'], 2), /Usage:/);
 });

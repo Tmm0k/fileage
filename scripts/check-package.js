@@ -98,7 +98,7 @@ async function main() {
   assert.deepEqual(files, [
     'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
     'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/wait.js', 'src/watch.js',
-    'src/age.js', 'src/cancellation.js', 'src/index.js', 'src/index.mjs',
+    'src/age.js', 'src/cancellation.js', 'src/ignore.js', 'src/index.js', 'src/index.mjs',
     'src/options.js', 'src/watch-files.js', 'src/directory-monitor.js', 'src/project-monitor.js',
     'types/index.d.cts', 'types/index.d.mts',
   ].sort());
@@ -123,6 +123,10 @@ async function main() {
   const now = Date.UTC(2024, 0, 2);
   fs.writeFileSync(join(project, 'clock.cjs'), `Date.now = () => ${now};`);
   assert.match(cli(['--help'], 0), /Usage: fileage/);
+  assert.match(cli(['--help'], 0), /--no-ignore/);
+  fs.mkdirSync(join(project, 'tree'));
+  fs.writeFileSync(join(project, 'tree', '.fileageignore'), 'ok\n!unsupported');
+  assert.match(cli(['--watch', '--json', 'tree'], 1, true), /\.fileageignore.*line 2/);
   assert.equal(cli(['--version'], 0), version);
   assert.equal(npm(['exec', '--offline', '--', 'fileage-cli', '--version'], project).trim(), version);
   const fixture = join(project, 'sample.txt');

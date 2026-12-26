@@ -21,6 +21,8 @@ Modes:
 Options:
   --recursive       Watch nested directories (only with --watch).
   --exclude <path>  Skip a basename or root-relative path; repeatable.
+  --ignore-preset dev  Skip common dependency, VCS and cache directories.
+  --no-ignore       Skip .fileageignore only, keeping presets and --exclude.
   --initial         Emit initial directory file records (only with --watch).
   --json            Output machine-readable JSON (NDJSON for --watch).
   --duration <ms>   --active observation window (default: 5000).
@@ -37,6 +39,7 @@ Examples:
   fileage --json report.csv
   fileage --watch app.log
   fileage --watch ./output/
+  fileage --watch --recursive --ignore-preset dev .
   fileage --watch --recursive --exclude node_modules --exclude .git .
   fileage --active --duration 10000 app.log
   fileage --wait --quiet 3000 report.csv
@@ -47,6 +50,8 @@ Notes:
   For --active, interval <= duration. For --wait, interval <= quiet < timeout.
   The default interval shortens to fit shorter windows.
   --wait allows missing files to appear before the timeout.
+  Directory watches load each root .fileageignore once (*, ?, **).
+  --ignore-preset and --no-ignore require --watch. --exclude stays literal.
   Directory snapshots are quiet unless --initial; readiness goes to stderr.
   Use a trailing separator for a directory that does not exist yet.
   Observed changes do not prove a process is still writing.
@@ -110,6 +115,7 @@ function parse(args) {
   const flags = new Set();
   const timing = {};
   const exclude = [];
+  let ignorePreset;
   let index = 0;
   while (index < args.length && args[index].startsWith('-') && args[index] !== '--') {
     const flag = args[index++];
@@ -120,11 +126,14 @@ function parse(args) {
       continue;
     }
     if (flags.has(flag)) return null;
-    if (['--duration', '--interval', '--quiet', '--timeout'].includes(flag)) {
+    if (flag === '--ignore-preset') {
+      ignorePreset = args[index++];
+      if (ignorePreset !== 'dev') return null;
+    } else if (['--duration', '--interval', '--quiet', '--timeout'].includes(flag)) {
       const value = args[index++];
       if (!/^[0-9]+$/.test(value)) return null;
       timing[flag.slice(2) + 'Ms'] = Number(value);
-    } else if (!['--watch', '--json', '--active', '--wait', '--recursive', '--initial'].includes(flag)) {
+    } else if (!['--watch', '--json', '--active', '--wait', '--recursive', '--initial', '--no-ignore'].includes(flag)) {
       return null;
     }
     flags.add(flag);
@@ -139,8 +148,9 @@ function parse(args) {
   if ([active, watch, wait].filter(Boolean).length > 1) return null;
   const recursive = flags.has('--recursive');
   const initial = flags.has('--initial');
-  if (!watch && (recursive || initial || exclude.length)) return null;
-  const options = { paths, active, watch, wait, json: flags.has('--json'), recursive, initial, exclude };
+  const noIgnore = flags.has('--no-ignore');
+  if (!watch && (ignorePreset || noIgnore || recursive || initial || exclude.length)) return null;
+  const options = { paths, active, watch, wait, json: flags.has('--json'), recursive, initial, exclude, noIgnore, ignorePreset };
   if (!active && !wait) return Object.keys(timing).length ? null : options;
   try {
     return { ...options, ...normalizeOptions(wait ? 'wait' : 'active', timing) };
