@@ -302,10 +302,40 @@ esac
 
 ## Monitor files continuously
 
-`fileage --watch [--json] [--output <path> [--append | --overwrite]] [--] <path>...` follows each supplied pathname through changes, rotation and recreation. Put the flags before the paths in either order. Use `--` for leading dashes. For example:
+`fileage watch [options] [--] [<path>...]` follows pathnames through changes,
+rotation and recreation. Without operands it watches the current working
+directory (`.`) recursively, with the `dev` ignore preset and each explicit
+root's `.fileageignore` enabled. Existing directory files do not produce
+initial records unless `--initial` is set. Explicit file operands still
+produce initial records.
+
+| Subcommand option | Behavior |
+| --- | --- |
+| `--no-recursive` | Monitor only immediate files in each directory |
+| `--all` | Disable the development preset, keeping project ignore files |
+| `--no-ignore` | Disable project ignore files, keeping the preset if enabled |
+| `--exclude <path>` | Add a literal exclusion (repeatable) |
+| `-j`, `--json` | Stream NDJSON instead of human-readable records |
+| `-o <path>`, `--output <path>` | Duplicate events into an explicit log |
+
+`--all --no-ignore` disables both automatic ignore sources; explicit
+exclusions and built-in log protection still apply. Explicit `--recursive`
+and `--ignore-preset dev` are accepted, but conflict with `--no-recursive`
+and `--all`, respectively. Aliases count as the same option (for example,
+`-j --json` is invalid). Options precede operands. Use `--` before literal
+leading-dash paths; if present, supply at least one path after it.
+
+The existing `fileage --watch [options] [--] <path>...` form still requires
+explicit paths and defaults to non-recursive monitoring with no preset.
+The short aliases and the two new overrides (`--all`, `--no-recursive`)
+are exclusive to the subcommand. A bare first token `watch` is reserved;
+use `fileage -- watch`, `fileage ./watch` or `fileage --json watch`
+to inspect a file with that name. There are no changes to the Node API.
+
+For example:
 
 ```console
-$ fileage --watch -- "app log" worker.log
+$ fileage watch -- "app log" worker.log
 2026-12-19T12:00:00.000Z "app log" initial #0: mtime 2026-12-19T11:59:00.000Z, 100 B
 2026-12-19T12:00:00.001Z "worker.log" missing #0: file not found
 2026-12-19T12:00:02.100Z "app log" changed #1: mtime 2026-12-19T12:00:02.080Z, 120 B, previous 100 B, delta +20 B
@@ -315,12 +345,13 @@ $ fileage --watch -- "app log" worker.log
 
 ```sh
 # Watch while a coding agent runs in another terminal.
-fileage --watch --recursive --ignore-preset dev --output "agent activity.log" .
-fileage --watch --recursive --ignore-preset dev --json --output activity.ndjson .
-fileage --watch --recursive --json --output activity.ndjson --append .
+fileage watch -o "agent activity.log"
+fileage watch -j -o activity.ndjson
+fileage watch -j -o activity.ndjson --append
 ```
 
-`--output <path>` duplicates the live stdout event stream into a file: human
+No log is opened by default. `--output <path>` (or `-o <path>` with
+the subcommand) duplicates the live stdout event stream into a file: human
 lines without ANSI escapes by default, or one JSON event per line with
 `--json`. The log contains neither readiness messages nor stderr diagnostics.
 These options are CLI-only and require watch mode. Quote paths with spaces;
@@ -379,13 +410,15 @@ destination; keep those logs outside watched roots or exclude them explicitly.
 ### Directory and project monitoring
 
 ```sh
-fileage --watch ./output/
-fileage --watch --recursive --exclude .git --exclude node_modules --exclude .next ./city-compare-web
-fileage --watch --recursive --json --exclude .git --exclude node_modules --exclude .next . > ../citylens-activity.ndjson
+fileage watch --no-recursive ./output/
+fileage watch ./city-compare-web
+fileage watch -j > ../citylens-activity.ndjson
 ```
 
-An existing directory operand watches its immediate regular files. Use
-`--recursive` for nested directories, including directories created during the watch.
+An existing directory operand watches its regular files. The subcommand
+recurses by default, including directories created during the watch; use
+`--no-recursive` to limit it to immediate files. Legacy `--watch` requires
+`--recursive` to include nested directories.
 A missing directory operand must end in a platform path separator (for example
 `./output/`); otherwise it is treated as an explicitly named file. The operand
 kind is fixed at startup. File operands, including duplicates, retain their
@@ -402,13 +435,16 @@ redirection, write outside watched roots or explicitly exclude the destination.
 #### Optional dev preset
 
 ```sh
-fileage --watch --recursive --ignore-preset dev .
-fileage --watch --recursive --ignore-preset dev --exclude dist --json .
-fileage --watch --recursive --no-ignore --ignore-preset dev --exclude generated .
+fileage watch
+fileage watch --exclude dist -j
+fileage watch --no-ignore --exclude generated
+fileage watch --all
 ```
 
-No preset is active by default. The CLI accepts `--ignore-preset dev` once
-with `--watch`. Missing, repeated or unknown preset values are usage errors.
+The subcommand enables the preset by default; use `--all` to opt out.
+Legacy `--watch` has no preset unless explicitly requested. Both forms
+accept `--ignore-preset dev` once. Missing, repeated or unknown preset
+values are usage errors.
 The preset uses the same case-sensitive directory rules as an ignore file.
 It prunes these exact directory basenames at any depth before opening them
 or allocating watches.
@@ -451,9 +487,9 @@ src/**/test?.tmp
 ```
 
 ```sh
-fileage --watch --recursive --initial --json .
-fileage --watch --recursive --exclude generated .
-fileage --watch --recursive --no-ignore --exclude generated .
+fileage watch --initial -j
+fileage watch --exclude generated
+fileage watch --no-ignore --exclude generated
 ```
 
 - Write one pattern per line using LF or CRLF. An initial UTF-8 BOM is
@@ -569,10 +605,10 @@ creation, and transient changes between observations can be missed.
 
 ### Streaming JSON
 
-`fileage --watch --json -- "app log" worker.log` writes one JSON object per line (NDJSON) to stdout. Scripts and AI agents can read each line as it arrives, even if some files are missing. For example, this pipeline selects size changes as a tab-separated stream:
+`fileage watch -j -- "app log" worker.log` writes one JSON object per line (NDJSON) to stdout. Scripts and AI agents can read each line as it arrives, even if some files are missing. For example, this pipeline selects size changes as a tab-separated stream:
 
 ```sh
-fileage --watch --json -- app.log | jq --unbuffered -r 'select(.event == "changed") | [.path, .sizeDeltaBytes] | @tsv'
+fileage watch -j -- app.log | jq --unbuffered -r 'select(.event == "changed") | [.path, .sizeDeltaBytes] | @tsv'
 ```
 
 Example event:
