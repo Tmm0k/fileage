@@ -63,7 +63,7 @@ function verifyLibrary() {
 async function verifyWatch() {
   const installed = join(project, 'node_modules', 'fileage-cli');
   const entry = require(join(installed, 'package.json')).bin.fileage;
-  const child = spawn(process.execPath, [join(installed, entry), '--watch', '--json', 'sample.txt'], {
+  const child = spawn(process.execPath, [join(installed, entry), '--watch', '--json', '--output', 'watch.ndjson', 'sample.txt'], {
     cwd: project, stdio: ['ignore', 'pipe', 'inherit'],
   });
   const closed = once(child, 'close');
@@ -81,6 +81,8 @@ async function verifyWatch() {
     await disconnected;
     fs.unlinkSync(join(project, 'sample.txt'));
     assert.deepEqual(await closed, [0, null]);
+    const logged = fs.readFileSync(join(project, 'watch.ndjson'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(logged.slice(0, 2), [first, next]);
   } finally {
     clearTimeout(timeout);
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
@@ -99,7 +101,7 @@ async function main() {
     'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
     'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/wait.js', 'src/watch.js',
     'src/age.js', 'src/cancellation.js', 'src/ignore.js', 'src/index.js', 'src/index.mjs',
-    'src/options.js', 'src/watch-files.js', 'src/directory-monitor.js', 'src/project-monitor.js',
+    'src/options.js', 'src/watch-files.js', 'src/watch-log.js', 'src/directory-monitor.js', 'src/project-monitor.js',
     'types/index.d.cts', 'types/index.d.mts',
   ].sort());
 
@@ -124,6 +126,7 @@ async function main() {
   fs.writeFileSync(join(project, 'clock.cjs'), `Date.now = () => ${now};`);
   assert.match(cli(['--help'], 0), /Usage: fileage/);
   assert.match(cli(['--help'], 0), /--no-ignore/);
+  assert.match(cli(['--help'], 0), /--output <path>/);
   fs.mkdirSync(join(project, 'tree'));
   fs.writeFileSync(join(project, 'tree', '.fileageignore'), 'ok\n!unsupported');
   assert.match(cli(['--watch', '--json', 'tree'], 1, true), /\.fileageignore.*line 2/);

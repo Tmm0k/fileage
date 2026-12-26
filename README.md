@@ -68,8 +68,21 @@ fileage --watch --recursive --exclude .git --exclude node_modules --exclude .nex
 Watch only files directly inside a directory with `fileage --watch ./output/`.
 Existing directory files are quiet by default; add `--initial` to print their
 initial metadata. A monitoring-ready message appears on stderr after the first
-scan. Add `--json` to stream NDJSON (redirect logs outside the watched tree).
+scan. Add `--json` to stream NDJSON.
 These are observed file changes, not a record of an agent's commands, thoughts or writes.
+
+Keep the live feed and save a log (including inside the watched project):
+
+```sh
+fileage --watch --recursive --ignore-preset dev --output "activity log.txt" .
+fileage --watch --recursive --ignore-preset dev --json --output activity.ndjson .
+fileage --watch --recursive --json --output activity.ndjson --append .
+```
+
+Existing logs are protected by default. Use `--append` to continue a log or
+`--overwrite` to replace it. Fileage automatically excludes its own log;
+ordinary shell redirection cannot identify its destination. See the
+[logging reference](docs/reference.md#watch-logging) for safety and shutdown details.
 
 Use the optional [dev preset](docs/reference.md#optional-dev-preset) to skip
 common dependency, version-control and cache directories such as

@@ -25,6 +25,9 @@ Options:
   --no-ignore       Skip .fileageignore only, keeping presets and --exclude.
   --initial         Emit initial directory file records (only with --watch).
   --json            Output machine-readable JSON (NDJSON for --watch).
+  --output <path>   Also write watch events to a new log file.
+  --append          Append to an existing log (requires --output).
+  --overwrite       Replace an existing log (requires --output).
   --duration <ms>   --active observation window (default: 5000).
   --interval <ms>   --active/--wait check interval (default: 250).
   --quiet <ms>      --wait required quiet period (default: 2000).
@@ -40,6 +43,7 @@ Examples:
   fileage --watch app.log
   fileage --watch ./output/
   fileage --watch --recursive --ignore-preset dev .
+  fileage --watch --recursive --json --output activity.ndjson .
   fileage --watch --recursive --exclude node_modules --exclude .git .
   fileage --active --duration 10000 app.log
   fileage --wait --quiet 3000 report.csv
@@ -53,6 +57,8 @@ Notes:
   Directory watches load each root .fileageignore once (*, ?, **).
   --ignore-preset and --no-ignore require --watch. --exclude stays literal.
   Directory snapshots are quiet unless --initial; readiness goes to stderr.
+  --output is watch-only; existing logs require --append or --overwrite.
+  Built-in logs are excluded from monitoring; shell redirection is not.
   Use a trailing separator for a directory that does not exist yet.
   Observed changes do not prove a process is still writing.
   Quiet does not guarantee that a file is complete or unlocked.
@@ -116,6 +122,7 @@ function parse(args) {
   const timing = {};
   const exclude = [];
   let ignorePreset;
+  let outputPath;
   let index = 0;
   while (index < args.length && args[index].startsWith('-') && args[index] !== '--') {
     const flag = args[index++];
@@ -126,14 +133,17 @@ function parse(args) {
       continue;
     }
     if (flags.has(flag)) return null;
-    if (flag === '--ignore-preset') {
+    if (flag === '--output') {
+      outputPath = args[index++];
+      if (!outputPath || outputPath.startsWith('-')) return null;
+    } else if (flag === '--ignore-preset') {
       ignorePreset = args[index++];
       if (ignorePreset !== 'dev') return null;
     } else if (['--duration', '--interval', '--quiet', '--timeout'].includes(flag)) {
       const value = args[index++];
       if (!/^[0-9]+$/.test(value)) return null;
       timing[flag.slice(2) + 'Ms'] = Number(value);
-    } else if (!['--watch', '--json', '--active', '--wait', '--recursive', '--initial', '--no-ignore'].includes(flag)) {
+    } else if (!['--watch', '--json', '--active', '--wait', '--recursive', '--initial', '--no-ignore', '--append', '--overwrite'].includes(flag)) {
       return null;
     }
     flags.add(flag);
@@ -149,8 +159,11 @@ function parse(args) {
   const recursive = flags.has('--recursive');
   const initial = flags.has('--initial');
   const noIgnore = flags.has('--no-ignore');
+  const append = flags.has('--append');
+  const overwrite = flags.has('--overwrite');
+  if ((append && overwrite) || ((append || overwrite) && !outputPath) || (outputPath && !watch)) return null;
   if (!watch && (ignorePreset || noIgnore || recursive || initial || exclude.length)) return null;
-  const options = { paths, active, watch, wait, json: flags.has('--json'), recursive, initial, exclude, noIgnore, ignorePreset };
+  const options = { paths, active, watch, wait, json: flags.has('--json'), recursive, initial, exclude, noIgnore, ignorePreset, outputPath, append, overwrite };
   if (!active && !wait) return Object.keys(timing).length ? null : options;
   try {
     return { ...options, ...normalizeOptions(wait ? 'wait' : 'active', timing) };

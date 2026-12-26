@@ -126,3 +126,41 @@ record preparation and a wall-clock read. They still consume one unit of
 the 64-step batch budget. The polling interval, covered audit cadence and
 30-tick full reconciliation remain unchanged. Frequent topology changes
 or persistent errors may reduce the benefit.
+
+## In-tree watch log (#32)
+
+Compared with develop `0744ea7ab56ea4bac48639e14743d9c2cc213c7b`
+on macOS 15.8.3 ARM64 / Node 22.14.0 in the isolated workspace, using
+`scripts/benchmark-project-watch.py --json --directories 320`. Three runs
+per configuration used the same 3,203-file fixture shape, scripted edits,
+renames, bursts and quiet period. The log was inside the monitored root.
+
+| Median across runs | develop | Feature, no log | Feature, in-tree log |
+| --- | ---: | ---: | ---: |
+| Startup to ready (ms) | 221.43 | 229.60 | 225.73 |
+| Per-run median event latency (ms) | 999.88 | 1000.21 | 999.50 |
+| Per-run maximum event latency (ms) | 1089.10 | 1090.39 | 1091.00 |
+| CPU time (s) | 0.821 | 0.836 | 0.832 |
+| Average CPU (% of one core) | 7.44 | 7.57 | 7.94 |
+| Peak RSS (MiB) | 85.94 | 94.09 | 93.53 |
+| Events | 11 | 11 | 11 |
+
+All three logged runs matched stdout exactly and produced no observations of
+the log itself. The workload was sparse and largely polling-bound in this
+sandbox; these short runs are descriptive, not a throughput or platform-wide
+performance guarantee. CPU time was close to develop, with approximately
+0.5 percentage points more average CPU and 7.6 MiB higher median peak RSS
+with logging. Process scheduling and allocation variance also affected
+the no-log control. The results were collected on the initial implementation,
+before final defensive path checks and no-log fast-path refinements.
+
+Reproduce with the feature script and a separate develop checkout:
+
+```sh
+python3 scripts/benchmark-project-watch.py --json --cli /path/to/develop/bin/fileage.js
+python3 scripts/benchmark-project-watch.py --json
+python3 scripts/benchmark-project-watch.py --json --output
+```
+
+The regression suite separately tests sustained backpressure and flushing
+accepted records on signal shutdown.
