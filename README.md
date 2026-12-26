@@ -12,6 +12,10 @@ Find out how long ago a file was modified, detect activity, monitor changes, or 
 
 A lightweight CLI and Node.js library for developers, scripts and AI agents. Works locally with Node.js 18+ and zero runtime dependencies.
 
+![Animated split-terminal demo of Fileage checking file age, monitoring project and directory changes, and saving text and NDJSON activity logs](docs/assets/terminal-demo.gif)
+
+[Reproduce the terminal demo](docs/terminal-demo.md).
+
 ## Installation
 
 **Install the CLI globally:**
