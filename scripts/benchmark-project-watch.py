@@ -13,8 +13,10 @@ import time
 parser = argparse.ArgumentParser()
 parser.add_argument('--json', action='store_true')
 parser.add_argument('--directories', type=int, default=320)
+parser.add_argument('--cli', type=Path, help='Compare a different checkout')
+parser.add_argument('--output', action='store_true', help='Enable an in-tree watch log')
 args = parser.parse_args()
-cli = Path(__file__).resolve().parents[1] / 'bin/fileage.js'
+cli = args.cli.resolve() if args.cli else Path(__file__).resolve().parents[1] / 'bin/fileage.js'
 
 
 with tempfile.TemporaryDirectory(prefix='fileage-benchmark-') as temp:
@@ -44,14 +46,19 @@ with tempfile.TemporaryDirectory(prefix='fileage-benchmark-') as temp:
                '--exclude', '.git', '--exclude', 'node_modules', '--exclude', '.next']
     if args.json:
         command.append('--json')
+    if args.output:
+        command.extend(['--output', 'activity.log'])
     child = subprocess.Popen(command + ['.'], cwd=root, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, bufsize=1)
 
     def read(stream, channel):
         for line in stream:
             events.put((channel, time.monotonic(), line.rstrip('\n')))
+    readers = []
     for stream, channel in [(child.stdout, 'stdout'), (child.stderr, 'stderr')]:
-        threading.Thread(target=read, args=(stream, channel), daemon=True).start()
+        thread = threading.Thread(target=read, args=(stream, channel), daemon=True)
+        readers.append(thread)
+        thread.start()
 
     output, latency = [], []
 
@@ -119,11 +126,22 @@ with tempfile.TemporaryDirectory(prefix='fileage-benchmark-') as temp:
         duration = time.monotonic() - started
         child.terminate()
         assert child.wait(timeout=5) == 143
+        # Drain readers after process shutdown to include accepted output.
+        for thread in readers:
+            thread.join(timeout=5)
+        while not events.empty():
+            channel, _, line = events.get_nowait()
+            if channel == 'stdout':
+                output.append(line)
+        if args.output:
+            assert (root / 'activity.log').read_text().splitlines() == output
+            assert not any('activity.log' in line for line in output)
         usage = json.loads(metrics.read_text())
         cpu = (usage['cpu']['user'] + usage['cpu']['system']) / 1_000_000
         rss = usage['rss'] / 1024
         print(json.dumps({
             'mode': 'NDJSON' if args.json else 'human',
+            'logging': args.output,
             'files_at_start': args.directories * 10 + 3,
             'startup_to_ready_ms': round(startup, 2),
             'latency_ms': latency,

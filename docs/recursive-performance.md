@@ -126,3 +126,44 @@ record preparation and a wall-clock read. They still consume one unit of
 the 64-step batch budget. The polling interval, covered audit cadence and
 30-tick full reconciliation remain unchanged. Frequent topology changes
 or persistent errors may reduce the benefit.
+
+## In-tree watch log (#32)
+
+Latest comparison: develop `0744ea7ab56ea4bac48639e14743d9c2cc213c7b`
+versus the stderr-collision fix commit `1f8e7d540fd49a4f98dad21321f5c01458e57071` of
+PR #47, on macOS 15.8.3 ARM64 / Node 22.14.0 in the isolated workspace,
+using `scripts/benchmark-project-watch.py --json --directories 320`.
+Three sequential runs per configuration used the same 3,203-file fixture
+shape, scripted edits, renames, bursts and quiet period. The log was inside
+the monitored root. This supersedes the earlier pre-fix measurements; the
+subsequent documentation commit does not change the tested runtime.
+
+| Median across runs | develop | Feature, no log | Feature, in-tree log |
+| --- | ---: | ---: | ---: |
+| Startup to ready (ms) | 229.80 | 216.04 | 221.69 |
+| Per-run median event latency (ms) | 999.88 | 1000.32 | 999.22 |
+| Per-run maximum event latency (ms) | 1096.29 | 1133.16 | 1096.37 |
+| CPU time (s) | 0.850 | 0.869 | 0.879 |
+| Average CPU (% of one core) | 7.70 | 7.87 | 8.09 |
+| Peak RSS (MiB) | 86.78 | 90.86 | 89.44 |
+| Events | 11 | 11 | 11 |
+
+All three logged runs matched stdout exactly and produced no observations of
+the log itself. The workload was sparse (11 observed events per run) and
+largely polling-bound in this sandbox; event latency reflects the polling
+interval. These short local runs are descriptive, not sustained logging
+throughput, a stress test, or a platform-wide performance guarantee. CPU time
+increased by 0.029 s (3.4%) and median peak RSS by 2.66 MiB with logging
+relative to develop; the no-log control also varied. Process scheduling,
+filesystem caching and allocation variance may affect the comparisons.
+
+Reproduce with the feature script and a separate develop checkout:
+
+```sh
+python3 scripts/benchmark-project-watch.py --json --cli /path/to/develop/bin/fileage.js
+python3 scripts/benchmark-project-watch.py --json
+python3 scripts/benchmark-project-watch.py --json --output
+```
+
+The regression suite separately tests sustained backpressure and flushing
+accepted records on signal shutdown.

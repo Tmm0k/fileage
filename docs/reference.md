@@ -302,7 +302,7 @@ esac
 
 ## Monitor files continuously
 
-`fileage --watch [--json] [--] <path>...` follows each supplied pathname through changes, rotation and recreation. Put the flags before the paths in either order. Use `--` for leading dashes. For example:
+`fileage --watch [--json] [--output <path> [--append | --overwrite]] [--] <path>...` follows each supplied pathname through changes, rotation and recreation. Put the flags before the paths in either order. Use `--` for leading dashes. For example:
 
 ```console
 $ fileage --watch -- "app log" worker.log
@@ -310,6 +310,71 @@ $ fileage --watch -- "app log" worker.log
 2026-12-19T12:00:00.001Z "worker.log" missing #0: file not found
 2026-12-19T12:00:02.100Z "app log" changed #1: mtime 2026-12-19T12:00:02.080Z, 120 B, previous 100 B, delta +20 B
 ```
+
+### Watch logging
+
+```sh
+# Watch while a coding agent runs in another terminal.
+fileage --watch --recursive --ignore-preset dev --output "agent activity.log" .
+fileage --watch --recursive --ignore-preset dev --json --output activity.ndjson .
+fileage --watch --recursive --json --output activity.ndjson --append .
+```
+
+`--output <path>` duplicates the live stdout event stream into a file: human
+lines without ANSI escapes by default, or one JSON event per line with
+`--json`. The log contains neither readiness messages nor stderr diagnostics.
+These options are CLI-only and require watch mode. Quote paths with spaces;
+use a relative path starting with `./` for a filename beginning with a dash.
+
+| Option | Existing file | Missing file |
+| --- | --- | --- |
+| `--output <path>` | Refuse (exit 1) | Create exclusively |
+| `--append` | Preserve bytes and add a newline if needed before events | Create |
+| `--overwrite` | Truncate after safety checks | Create |
+
+Append and overwrite are mutually exclusive and require `--output`.
+Parent directories must already exist. Append requires read and write access
+to check the final byte; it does not repair or validate older records, so
+append to a compatible log format. Only regular files with one hard link are
+accepted; symlink destinations, special files and `.fileageignore` are refused.
+Windows alternate data streams and device paths are also refused.
+An existing symlink in the parent path is resolved through the filesystem.
+Do not redirect stdout or stderr to the built-in log (even via an alias).
+Fileage rejects these collisions before truncating or appending. If stderr
+identifies the log, it exits with status 1 and no diagnostic on either
+stream, because writing to stderr would corrupt the log and writing to
+stdout would corrupt the event stream. On POSIX, this also rejects stderr
+descriptor paths such as `/dev/stderr`, `/dev/fd/2` and
+`/proc/self/fd/2`, including symlink aliases and descriptors that duplicate
+the redirected stderr file. Use a separate diagnostics file.
+Explicit operands that identify the log (including aliases) are rejected
+before truncation, even if another exclusion would otherwise hide them.
+Ambiguous dangling explicit symlinks and operands whose identity cannot be
+safely checked are also refused when logging. When creating a new log on
+macOS or Windows, potentially case-equivalent explicit operands are refused
+conservatively even on case-sensitive volumes.
+
+Directory monitoring excludes both the canonical log pathname and its open
+file identity across startup, native hints, polling and reconciliation.
+Other files with the same basename are not excluded. If the log is renamed
+during the watch, writes continue to the open descriptor and its identity
+remains excluded; the original name remains reserved. An explicit file
+operand that becomes an alias of the open log stops the watch with an error.
+These checks are best effort on a concurrently changing filesystem; do not
+rotate or replace the destination while a watch is running.
+
+Both sinks receive the same serialized records in the same order. The
+monitor pauses if either sink applies backpressure; hints may coalesce as in
+ordinary watch mode. SIGINT/SIGTERM stop monitoring and close the log after
+accepted writes drain, returning 130/143 respectively. This is not a
+power-loss durability guarantee (no per-record fsync). A log open, write or
+close failure reports a diagnostic on stderr and exits 1 even during shutdown.
+Stdout retains its existing closed-pipe behavior; logging stops and flushes
+accepted file writes when the stdout reader closes. A failed sink can leave
+the two outputs incomplete or different.
+
+Ordinary shell redirection or `tee` cannot automatically identify their
+destination; keep those logs outside watched roots or exclude them explicitly.
 
 ### Directory and project monitoring
 
@@ -330,7 +395,9 @@ Use repeatable `--exclude <path>` options with watch mode. Rules are literal,
 case-sensitive names, not globs: a basename such as `node_modules` matches at
 any depth; a slash-separated rule such as `src/generated` matches that exact
 path relative to each root (use forward slashes on every OS). Matching
-directories are pruned. Explicit operands take precedence over exclusions. Write output logs outside watched roots.
+directories are pruned. Explicit operands take precedence over these exclusions.
+Use built-in logging for logs inside watched roots; with ordinary shell
+redirection, write outside watched roots or explicitly exclude the destination.
 
 #### Optional dev preset
 

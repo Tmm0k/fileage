@@ -43,7 +43,7 @@ function directoryOperand(operand) {
 
 function directoryMonitor(roots, onRecord, {
   recursive = false, ignoreFiles = false, ignorePreset, exclude = [], initial = false, pollMs = 1000,
-  watch = fs.watch, maxWatchers = 256, onReady, onError,
+  watch = fs.watch, maxWatchers = 256, onReady, onError, logExcludes,
   clock = globalThis, now = () => performance.now(),
 } = {}) {
   // Compile once per watch. The preset only matches directories.
@@ -107,7 +107,7 @@ function directoryMonitor(roots, onRecord, {
     entry.handle.close();
   }
 
-  function attach(absolute, stat) {
+  function attach(absolute, stat, canonical) {
     const existing = watchers.get(absolute);
     const identity = stat.dev + ':' + stat.ino;
     if (existing) {
@@ -133,6 +133,8 @@ function directoryMonitor(roots, onRecord, {
       // Notifications are hints only; reconciliation is independent of filenames.
       const handle = watch(absolute, (event, filename) => {
         if (stopped || watchers.get(absolute) !== entry) return;
+        if (logExcludes && typeof filename === 'string' && filename &&
+            path.basename(filename) === filename && logExcludes(path.join(canonical, filename))) return;
         // Only discard a named hint when every applicable root filters it.
         // Unnamed/ambiguous hints still request reconciliation.
         if (typeof filename === 'string' && filename && !path.isAbsolute(filename)) {
@@ -239,7 +241,7 @@ function directoryMonitor(roots, onRecord, {
           return current.isDirectory() && current.dev === stat.dev && current.ino === stat.ino &&
             state.realpath(absolute) === canonical;
         }
-        attach(absolute, stat);
+        attach(absolute, stat, canonical);
         const folder = {
           absolute, relative, canonical, identity: stat.dev + ':' + stat.ino,
           dev: stat.dev, ino: stat.ino,
@@ -276,6 +278,7 @@ function directoryMonitor(roots, onRecord, {
             // Reuse it across rescans, including when it is also the label.
             let file = state.files.get(child);
             const absoluteChild = file?.absolute ?? prefix + child;
+            const canonicalChild = logExcludes && path.join(canonical, entry.name);
             let metadata;
             try {
               const stats = fs.lstatSync(absoluteChild, { bigint: true });
@@ -285,7 +288,10 @@ function directoryMonitor(roots, onRecord, {
                 if (!target) dirs.push({ relative: child, identity });
                 else if (target.children.get(child) !== identity) retry(state);
               }
-              if (stats.isFile()) metadata = { stats };
+              if (stats.isFile()) {
+                if (logExcludes?.(canonicalChild, stats)) state.files.delete(child);
+                else metadata = { stats };
+              }
             } catch (error) {
               if (!missing(error)) {
                 inaccessible.add(child);
@@ -337,7 +343,8 @@ function directoryMonitor(roots, onRecord, {
     // A hint and a tick can inspect this parent twice in one generation.
     const members = target && state.directories.get(target.absolute).files;
     for (const [relative, file] of target ? target.files : state.files) {
-      if (members ? !members.has(relative) : file.generation !== generation && !blocked(relative)) {
+      if ((!logExcludes || !target || state.files.get(relative) === file) &&
+          (members ? !members.has(relative) : file.generation !== generation && !blocked(relative))) {
         state.files.delete(relative);
         yield observe(file, absent, Date.now());
       }
@@ -371,7 +378,7 @@ function directoryMonitor(roots, onRecord, {
           // even within one synchronous batch. A matching directory inode
           // cannot establish containment through that ancestor.
           if (state.realpath(absolute) !== folder.canonical) return retry(state);
-          if (attempt) attach(absolute, stat);
+          if (attempt) attach(absolute, stat, folder.canonical);
           let verified = batch;
           for (const file of folder.files.values()) {
             if (verified !== batch) {
@@ -381,7 +388,9 @@ function directoryMonitor(roots, onRecord, {
                   state.realpath(absolute) !== folder.canonical) return retry(state);
             }
             const stats = fs.lstatSync(file.absolute, { bigint: true });
-            if (!stats.isFile()) return retry(state);
+            if (!stats.isFile() || logExcludes?.(null, stats)) {
+              return retry(state);
+            }
             // Count unchanged files against the same batch budget without
             // allocating an observation or suspending the generator per file.
             if (!observe.compareStats(file.previous.stats, stats)) {
