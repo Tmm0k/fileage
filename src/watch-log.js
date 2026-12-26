@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 class LogError extends Error {}
+// Reporting this error on stderr would itself corrupt the requested log.
+class StderrCollisionError extends LogError {}
 const identity = (a, b) => a && b && a.dev === b.dev && a.ino === b.ino;
 const samePath = (a, b) => a === b;
 
@@ -61,6 +63,16 @@ function openLog(filename, paths, { append, overwrite }) {
       throw fail(filename, 'alternate data streams and device paths are unsupported');
     }
     const canonical = canonicalName(filename);
+    // Check stderr before other destination validation can report an error to
+    // the same file. Follow an existing symlink for this check only.
+    let stderr;
+    try { stderr = fs.fstatSync(2, { bigint: true }); } catch (error) {
+      // A closed stderr descriptor cannot alias an existing log.
+      if (error.code !== 'EBADF') throw error;
+    }
+    if (stderr?.isFile() && identity(stderr, fs.statSync(canonical, { bigint: true, throwIfNoEntry: false }))) {
+      throw new StderrCollisionError(`${JSON.stringify(filename)}: log also receives redirected stderr`);
+    }
     if (path.basename(canonical).toLowerCase() === '.fileageignore') {
       throw fail(filename, 'the ignore configuration cannot be used as a log');
     }
@@ -76,6 +88,11 @@ function openLog(filename, paths, { append, overwrite }) {
       (before && (append || overwrite) ? 0 : O_CREAT | O_EXCL);
     fd = fs.openSync(canonical, flags, 0o666);
     const stats = fs.fstatSync(fd, { bigint: true });
+    // Recheck the opened descriptor before either stream can be mutated.
+    // Stderr takes priority if both redirected streams alias the log.
+    if (identity(stats, stderr)) {
+      throw new StderrCollisionError(`${JSON.stringify(filename)}: log also receives redirected stderr`);
+    }
     const actual = fs.realpathSync.native(canonical);
     const named = fs.lstatSync(canonical, { bigint: true });
     if (!stats.isFile() || stats.ino === 0n || stats.nlink !== 1n || !identity(stats, named) ||
@@ -110,11 +127,15 @@ function openLog(filename, paths, { append, overwrite }) {
       },
     };
   } catch (error) {
-    if (fd !== undefined) fs.closeSync(fd);
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch (closeError) {
+        if (!(error instanceof StderrCollisionError)) throw closeError;
+      }
+    }
     if (error instanceof LogError) throw error;
     throw fail(filename, error.code === 'EEXIST'
       ? 'already exists; use --append or --overwrite' : error.message);
   }
 }
 
-module.exports = { openLog, LogError };
+module.exports = { openLog, LogError, StderrCollisionError };

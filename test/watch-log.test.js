@@ -34,7 +34,7 @@ async function until(predicate) {
 
 // IPC invokes the installed signal handlers on Windows, where child.kill()
 // terminates the process instead of delivering a graceful POSIX signal.
-function start(cwd, args, preload = '', signals = true) {
+function start(cwd, args, preload = '', signals = true, stderrFd = 'pipe') {
   const script = `
     ${preload}
     if (process.send) process.on('message', signal => { process.disconnect(); process.emit(signal); });
@@ -42,10 +42,10 @@ function start(cwd, args, preload = '', signals = true) {
     require(process.argv[1]);
   `;
   const child = spawn(process.execPath, ['-e', script, cli, ...args],
-    { cwd, stdio: ['ignore', 'pipe', 'pipe', ...(process.platform === 'win32' && signals ? ['ipc'] : [])] });
+    { cwd, stdio: ['ignore', 'pipe', stderrFd, ...(process.platform === 'win32' && signals ? ['ipc'] : [])] });
   let stdout = '', stderr = '';
   child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
-  child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
+  child.stderr?.setEncoding('utf8').on('data', data => { stderr += data; });
   const closed = once(child, 'close');
   return {
     child, closed, get stdout() { return stdout; }, get stderr() { return stderr; },
@@ -325,4 +325,92 @@ test('explicit file that becomes a log alias fails rather than feeding back', { 
     assert.match(watch.stderr, /watched operand now aliases the log/);
     assert.ok(!watch.stdout.includes('"event":"replaced"'));
   } finally { await watch.cleanup(); }
+});
+
+for (const mode of ['--append', '--overwrite']) {
+  test(`${mode} rejects redirected stderr without changing log bytes or stdout`, t => {
+    const root = fixture(t);
+    const log = path.join(root, 'activity log.ndjson');
+    // No trailing newline: even the append separator must not be written.
+    const prior = Buffer.from('{"previous":true}');
+    fs.writeFileSync(log, prior);
+    fs.writeFileSync(path.join(root, 'source'), 'data');
+    fs.mkdirSync(path.join(root, 'nested'));
+    const fd = fs.openSync(log, 'a');
+    try {
+      const result = spawnSync(process.execPath,
+        [cli, '--watch', '--json', '--initial', '--output', 'nested/../activity log.ndjson', mode, '.'],
+        { cwd: root, stdio: ['ignore', 'pipe', fd], encoding: 'utf8', timeout: 12000 });
+      assert.ifError(result.error);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, '');
+      assert.deepEqual(fs.readFileSync(log), prior);
+    } finally { fs.closeSync(fd); }
+  });
+}
+
+test('stderr collision takes priority over default protection and simultaneous stdout collision', t => {
+  const root = fixture(t);
+  const log = path.join(root, 'log');
+  const prior = Buffer.from('{"previous":true}\n');
+  fs.writeFileSync(log, prior);
+  const fd = fs.openSync(log, 'a');
+  try {
+    for (const mode of [[], ['--overwrite']]) {
+      const result = spawnSync(process.execPath,
+        [cli, '--watch', '--json', '--output', log, ...mode, '.'],
+        { cwd: root, stdio: ['ignore', fd, fd], encoding: 'utf8', timeout: 12000 });
+      assert.ifError(result.error);
+      assert.equal(result.status, 1);
+      assert.deepEqual(fs.readFileSync(log), prior);
+    }
+  } finally { fs.closeSync(fd); }
+});
+
+test('stderr collision through a hard link is silent even when the destination is otherwise unsafe', t => {
+  const root = fixture(t);
+  const log = path.join(root, 'log');
+  const alias = path.join(root, 'alias');
+  const prior = Buffer.from('{"previous":true}\n');
+  fs.writeFileSync(log, prior);
+  fs.linkSync(log, alias);
+  const fd = fs.openSync(alias, 'a');
+  try {
+    const result = spawnSync(process.execPath,
+      [cli, '--watch', '--json', '--overwrite', '--output', log, '.'],
+      { cwd: root, stdio: ['ignore', 'pipe', fd], encoding: 'utf8', timeout: 12000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.deepEqual(fs.readFileSync(log), prior);
+  } finally { fs.closeSync(fd); }
+});
+
+test('separate redirected stderr receives diagnostics while stdout and logging remain identical', { timeout: 15000 }, async t => {
+  const root = fixture(t);
+  const project = path.join(root, 'project');
+  const log = path.join(root, 'log');
+  const diagnostics = path.join(root, 'diagnostics');
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project, 'source'), 'data');
+  const fd = fs.openSync(diagnostics, 'a');
+  const watch = start(root, ['--watch', '--json', '--initial', '--output', log, 'project'], '', true, fd);
+  try {
+    await until(() => fs.readFileSync(diagnostics, 'utf8').includes('monitoring ready') && watch.stdout.includes('\n'));
+    assert.deepEqual(await watch.stop(), [143, null]);
+    assert.equal(fs.readFileSync(log, 'utf8'), watch.stdout);
+    assert.equal(JSON.parse(watch.stdout).event, 'initial');
+    assert.match(fs.readFileSync(diagnostics, 'utf8'), /monitoring ready/);
+    // A distinct stderr file must also receive ordinary errors.
+    const result = spawnSync(process.execPath, [cli, '--watch', '--output', log, 'project'],
+      { cwd: root, stdio: ['ignore', 'pipe', fd], encoding: 'utf8', timeout: 12000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(fs.readFileSync(diagnostics, 'utf8'), /already exists/);
+    assert.equal(fs.readFileSync(log, 'utf8'), watch.stdout);
+  } finally {
+    await watch.cleanup();
+    fs.closeSync(fd);
+  }
 });

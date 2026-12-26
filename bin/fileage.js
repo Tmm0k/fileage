@@ -59,6 +59,7 @@ Notes:
   Directory snapshots are quiet unless --initial; readiness goes to stderr.
   --output is watch-only; existing logs require --append or --overwrite.
   Built-in logs are excluded from monitoring; shell redirection is not.
+  Do not redirect stdout or stderr to the built-in log.
   Use a trailing separator for a directory that does not exist yet.
   Observed changes do not prove a process is still writing.
   Quiet does not guarantee that a file is complete or unlocked.

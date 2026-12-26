@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const { IgnoreError } = require('./ignore');
 const startMonitor = require('./project-monitor');
-const { openLog } = require('./watch-log');
+const { openLog, StderrCollisionError } = require('./watch-log');
 
 function humanLine(record) {
   const { observedAt, path, event, modifiedAt, sizeBytes, sizeDeltaBytes, eventCount, error } = record;
@@ -53,7 +53,9 @@ function runWatch(paths, json, { recursive, initial, exclude, noIgnore, ignorePr
     try {
       logging = openLog(outputPath, paths, { append, overwrite });
     } catch (error) {
-      console.error(`fileage: log: ${error.message}`);
+      // Neither stderr (the log itself) nor stdout (the event stream) is
+      // safe for a diagnostic when stderr aliases the requested destination.
+      if (!(error instanceof StderrCollisionError)) console.error(`fileage: log: ${error.message}`);
       process.exitCode = 1;
       return;
     }

@@ -81,7 +81,9 @@ fileage --watch --recursive --json --output activity.ndjson --append .
 
 Existing logs are protected by default. Use `--append` to continue a log or
 `--overwrite` to replace it. Fileage automatically excludes its own log;
-ordinary shell redirection cannot identify its destination. See the
+ordinary shell redirection cannot identify its destination. Do not redirect
+stdout or stderr to the built-in log; a stderr collision exits silently
+with status 1 to preserve the log. See the
 [logging reference](docs/reference.md#watch-logging) for safety and shutdown details.
 
 Use the optional [dev preset](docs/reference.md#optional-dev-preset) to skip
