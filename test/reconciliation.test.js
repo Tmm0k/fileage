@@ -399,11 +399,14 @@ for (const transient of [true, false]) {
       fs.lstatSync = lstat;
       if (outside) fs.rmSync(outside, { recursive: true, force: true });
     });
-    fs.realpathSync = Object.assign(function (...args) {
-      const result = realpath(...args);
-      afterLookup();
-      return result;
-    }, realpath);
+    function instrument(resolve) {
+      return function (...args) {
+        const result = resolve(...args);
+        afterLookup();
+        return result;
+      };
+    }
+    fs.realpathSync = Object.assign(instrument(realpath), realpath, { native: instrument(realpath.native) });
     const { poll, records } = project(t, 2, 0, undefined, (root, dirs) => {
       parent = join(root, 'parent');
       outside = root + '-outside';
@@ -443,10 +446,13 @@ test('polling validates every quiet sibling before reading its files', t => {
   const lstat = fs.lstatSync;
   const reads = new Set();
   const verified = new Set();
-  fs.realpathSync = Object.assign(function (...args) {
-    verified.add(args[0]);
-    return realpath(...args);
-  }, realpath);
+  function instrument(resolve) {
+    return function (...args) {
+      verified.add(args[0]);
+      return resolve(...args);
+    };
+  }
+  fs.realpathSync = Object.assign(instrument(realpath), realpath, { native: instrument(realpath.native) });
   t.after(() => { fs.realpathSync = realpath; fs.lstatSync = lstat; });
   const { dirs, poll, records } = project(t, 96, 0);
   fs.lstatSync = (path, ...args) => {
@@ -462,6 +468,61 @@ test('polling validates every quiet sibling before reading its files', t => {
     assert.ok(reads.has(dir));
     assert.ok(reads.has(join(dir, 'file')));
   }
+});
+
+test('quiet small directories fit a fresh batch without repeated containment lookups', t => {
+  const realpath = fs.realpathSync;
+  const calls = new Map();
+  function instrument(resolve) {
+    return function (absolute, ...args) {
+      calls.set(absolute, (calls.get(absolute) || 0) + 1);
+      return resolve(absolute, ...args);
+    };
+  }
+  fs.realpathSync = Object.assign(instrument(realpath), realpath, { native: instrument(realpath.native) });
+  t.after(() => { fs.realpathSync = realpath; });
+  const { dirs, poll, records, opened } = project(t, 32, 0, undefined, (root, dirs) => {
+    for (const dir of dirs) {
+      for (let i = 0; i < 9; i++) fs.writeFileSync(join(dir, 'extra' + i), 'a');
+    }
+    return [root];
+  });
+  calls.clear();
+  assert.ok(poll() >= 6, 'must still yield regularly');
+  assert.deepEqual(records, []);
+  assert.deepEqual(opened, []);
+  for (const dir of dirs) assert.equal(calls.get(dir), 1, 'one fresh containment check per quiet directory');
+  fs.appendFileSync(join(dirs.at(-1), 'extra8'), 'b');
+  poll();
+  assert.deepEqual(records.map(r => [r.path, r.event, r.sizeBytes]), [
+    [join(dirs.at(-1), 'extra8'), 'changed', 2],
+  ]);
+});
+
+test('canonical resolution preserves labels beneath a symlink ancestor and Unicode directory', t => {
+  // The watched operand itself is a real directory; its intermediate alias
+  // is part of the supplied root spelling, not a descendant to traverse.
+  let operand, name;
+  const { dirs, poll, records } = project(t, 1, 0, undefined, (root, dirs) => {
+    const alias = join(root, 'alias');
+    try { fs.symlinkSync(root, alias, 'junction'); }
+    catch (error) {
+      if (!['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) throw error;
+      t.skip('Directory symlinks unavailable');
+      return [root];
+    }
+    fs.mkdirSync(join(dirs[0], 'caf\u00e9'));
+    name = fs.readdirSync(dirs[0]).find(entry => entry !== 'file');
+    fs.writeFileSync(join(dirs[0], name, 'item'), 'a');
+    operand = join(alias, '0');
+    return [operand];
+  });
+  if (!operand) return;
+  fs.appendFileSync(join(dirs[0], name, 'item'), 'b');
+  poll();
+  assert.deepEqual(records.map(r => [r.path, r.event, r.sizeBytes]), [
+    [join(operand, name, 'item'), 'changed', 2],
+  ]);
 });
 
 test('polling distinguishes same-size writes, replacements and renames', t => {

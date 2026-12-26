@@ -10,6 +10,8 @@ const { describeError } = require('./metadata');
 const maxPendingParents = 256;
 const maxAuditTicks = 4;
 const rebuildTicks = 30;
+const batchSteps = 64;
+const bigintStatOptions = { bigint: true };
 
 const absent = { error: { code: 'NOT_FOUND', message: 'file not found' } };
 const missing = error => ['ENOENT', 'ENOTDIR'].includes(error.code);
@@ -28,7 +30,11 @@ function directoryRoot(root) {
     const absolute = path.isAbsolute(base) ? base : process.cwd() + '/' + base;
     return { absolute, labelBase: base, realpath: fs.realpathSync.native };
   }
-  return { absolute: path.resolve(root), realpath: fs.realpathSync };
+  // macOS's native resolver performs the same filesystem canonicalization
+  // without the JS resolver's repeated component/string handling. Keep the
+  // established resolver on other platforms (notably musl and Windows).
+  const realpath = process.platform === 'darwin' ? fs.realpathSync.native : fs.realpathSync;
+  return { absolute: path.resolve(root), realpath };
 }
 
 function directoryOperand(operand) {
@@ -219,7 +225,7 @@ function directoryMonitor(roots, onRecord, {
       const { relative, identity } = dirs[index];
       const absolute = relative ? prefix + relative : state.absolute;
       try {
-        const stat = fs.lstatSync(absolute, { bigint: true });
+        const stat = fs.lstatSync(absolute, bigintStatOptions);
         if (!stat.isDirectory()) {
           if (target) return retry(state);
           if (!relative) yield diagnostic(state, relative, { code: 'NOT_REGULAR_FILE', message: 'expected a non-symlink directory' });
@@ -237,7 +243,7 @@ function directoryMonitor(roots, onRecord, {
         // by a symlink since discovery. Do not walk an aliased subtree.
         if (path.relative(path.join(canonicalRoot, relative), canonical) !== '') continue;
         function stillCurrent() {
-          const current = fs.lstatSync(absolute, { bigint: true });
+          const current = fs.lstatSync(absolute, bigintStatOptions);
           return current.isDirectory() && current.dev === stat.dev && current.ino === stat.ino &&
             state.realpath(absolute) === canonical;
         }
@@ -281,7 +287,7 @@ function directoryMonitor(roots, onRecord, {
             const canonicalChild = logExcludes && path.join(canonical, entry.name);
             let metadata;
             try {
-              const stats = fs.lstatSync(absoluteChild, { bigint: true });
+              const stats = fs.lstatSync(absoluteChild, bigintStatOptions);
               if (stats.isDirectory() && recursive && !ignored(state, child, true)) {
                 const identity = stats.dev + ':' + stats.ino;
                 folder.children.set(child, identity);
@@ -365,7 +371,17 @@ function directoryMonitor(roots, onRecord, {
     for (const folder of state.directories.values()) {
       if (full || retries.has(state)) return;
       const { absolute } = folder;
-      const stat = fs.lstatSync(absolute, { bigint: true });
+      // Prefer yielding before a small directory, rather than splitting its
+      // file samples across batches. Start the next batch before any lookup
+      // so all directory identity and containment checks are still fresh.
+      // Large directories retain the existing per-file budget and rechecks.
+      const steps = folder.files.size + 1;
+      if ((audit || !watchers.has(absolute)) && steps <= batchSteps && steps > remaining) {
+        remaining = 1;
+        yield;
+        if (full || retries.has(state)) return;
+      }
+      const stat = fs.lstatSync(absolute, bigintStatOptions);
       if (!stat.isDirectory() || stat.dev !== folder.dev || stat.ino !== folder.ino) return retry(state);
       if (stat.mtimeNs !== folder.mtimeNs || stat.ctimeNs !== folder.ctimeNs || stat.mode !== folder.mode) {
         yield* scanRoot(state, folder);
@@ -383,11 +399,11 @@ function directoryMonitor(roots, onRecord, {
           for (const file of folder.files.values()) {
             if (verified !== batch) {
               verified = batch;
-              const current = fs.lstatSync(absolute, { bigint: true });
+              const current = fs.lstatSync(absolute, bigintStatOptions);
               if (!current.isDirectory() || current.dev !== stat.dev || current.ino !== stat.ino ||
                   state.realpath(absolute) !== folder.canonical) return retry(state);
             }
-            const stats = fs.lstatSync(file.absolute, { bigint: true });
+            const stats = fs.lstatSync(file.absolute, bigintStatOptions);
             if (!stats.isFile() || logExcludes?.(null, stats)) {
               return retry(state);
             }
@@ -476,7 +492,7 @@ function directoryMonitor(roots, onRecord, {
       }
       // Yield regularly even while traversing large, unchanged trees.
       batch++;
-      for (remaining = 64; remaining > 0 && !stopped && !paused; remaining--) {
+      for (remaining = batchSteps; remaining > 0 && !stopped && !paused; remaining--) {
         const next = scan.next();
         if (next.done) {
           scan = undefined;
