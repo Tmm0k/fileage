@@ -7,7 +7,7 @@
 - Project-friendly `fileage watch` command: watches the current directory recursively by default, using the development ignore preset. Explicit file or directory operands replace the default root.
 - Immediate and recursive directory monitoring, with optional initial events, literal exclusions, and directory-root support in the Node.js watch API.
 - Per-root `.fileageignore` files with a documented subset of glob patterns, plus independent controls for the development preset, ignore files and recursion.
-- Persistent watch logs via `--output` (or `-o` with the subcommand), in human-readable text or NDJSON. Append by default; overwrite explicitly. Events continue to stream to stdout.
+- Persistent watch logs via `--output` (or `-o` with the subcommand), in human-readable text or NDJSON. With an output destination specified, the default creates a new log and refuses an existing log (exit 1, unchanged). Explicit `--append` preserves existing bytes and adds a newline if needed; `--overwrite` truncates only after safety checks. Both options create missing logs and are mutually exclusive. Events continue to stream to stdout.
 
 ### Improved
 
