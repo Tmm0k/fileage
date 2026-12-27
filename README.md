@@ -185,6 +185,8 @@ Also available: `detectActivity()`, `watchFiles()` and `waitForQuiet()`. Support
 
 ## Documentation
 
+See the [changelog](CHANGELOG.md) for release history.
+
 See the [technical reference](https://github.com/Tmm0k/fileage/blob/main/docs/reference.md) for options, JSON formats, exit codes, API details and platform behavior.
 
 Fileage uses filesystem modification timestamps and observed metadata changes; it cannot verify actual content edits or guarantee that a quiet file is finished or unlocked.

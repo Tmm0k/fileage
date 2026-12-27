@@ -87,7 +87,7 @@ Install globally with `npm install -g fileage-cli`, run without a global install
 
 ## Try it from a checkout
 
-Run `node bin/fileage.js README.md` from the repository root. To try the installed command, run `npm pack` here, then install the resulting archive in a temporary npm project with `npm install /path/to/fileage-cli-0.1.0.tgz`. Run `npx --no-install fileage --help` there.
+Run `node bin/fileage.js README.md` from the repository root. To try the installed command, run `npm pack` here, then install the resulting archive in a temporary npm project with `npm install /path/to/fileage-cli-0.2.0.tgz`. Run `npx --no-install fileage --help` there.
 
 ## Usage
 

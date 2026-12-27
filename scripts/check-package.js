@@ -99,7 +99,7 @@ async function main() {
   assert.equal(pack.filename, `fileage-cli-${version}.tgz`);
   const files = pack.files.map(file => file.path).sort();
   assert.deepEqual(files, [
-    'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
+    'CHANGELOG.md', 'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
     'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/wait.js', 'src/watch.js',
     'src/age.js', 'src/cancellation.js', 'src/ignore.js', 'src/index.js', 'src/index.mjs',
     'src/options.js', 'src/watch-files.js', 'src/watch-log.js', 'src/directory-monitor.js', 'src/project-monitor.js',
@@ -118,9 +118,15 @@ async function main() {
   assert.equal(metadata.license, 'MIT');
   const lock = require('../package-lock.json');
   assert.equal(lock.name, 'fileage-cli');
+  assert.equal(lock.version, version);
+  assert.equal(lock.packages[''].version, version);
   assert.equal(lock.packages[''].name, 'fileage-cli');
   assert.equal(lock.packages[''].license, 'MIT');
   assert.deepEqual(fs.readFileSync(join(installed, 'LICENSE')), fs.readFileSync(join(root, 'LICENSE')));
+
+  assert.deepEqual(fs.readFileSync(join(installed, 'CHANGELOG.md')), fs.readFileSync(join(root, 'CHANGELOG.md')));
+  assert.deepEqual(fs.readFileSync(join(installed, 'README.md')), fs.readFileSync(join(root, 'README.md')));
+  assert.deepEqual(metadata.dependencies ?? {}, {});
 
   verifyTypes();
   const now = Date.UTC(2024, 0, 2);
