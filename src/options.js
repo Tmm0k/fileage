@@ -17,6 +17,11 @@ const timingKeys = {
   watch: ['intervalMs'],
 };
 
+function validExclude(value) {
+  return typeof value === 'string' && value.length > 0 && !value.includes('\0') &&
+    !value.includes('\\') && value.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
 function normalizeOptions(mode, options = {}) {
   if (!options || typeof options !== 'object' ||
       ![Object.prototype, null].includes(Object.getPrototypeOf(options))) {
@@ -24,13 +29,20 @@ function normalizeOptions(mode, options = {}) {
   }
   const values = {};
   for (const key of Reflect.ownKeys(options)) {
-    if (key !== 'signal' && !timingKeys[mode].includes(key)) {
+    if (key !== 'signal' && !timingKeys[mode].includes(key) &&
+        !(mode === 'watch' && ['directories', 'recursive', 'exclude', 'initial'].includes(key))) {
       throw new TypeError(`Unknown ${mode} option: ${String(key)}`);
     }
     const value = options[key];
     if (value === undefined) continue;
     if (key === 'signal') {
       if (!(value instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
+    } else if (['directories', 'recursive', 'initial'].includes(key)) {
+      if (typeof value !== 'boolean') throw new TypeError(`${key} must be a boolean`);
+    } else if (key === 'exclude') {
+      if (!Array.isArray(value) || !Array.from(value).every(validExclude)) throw new TypeError('Invalid exclusion rules');
+      values[key] = Array.from(value);
+      continue;
     } else {
       if (typeof value !== 'number') throw new TypeError(`${key} must be a number`);
       if (!Number.isInteger(value) || value < 50 || value > 2147483647) {
@@ -41,6 +53,10 @@ function normalizeOptions(mode, options = {}) {
   }
   if (mode === 'watch') {
     values.intervalMs ??= 1000;
+    values.directories ??= Boolean(values.recursive || values.initial || values.exclude?.length);
+    if (!values.directories && (values.recursive || values.initial || values.exclude?.length)) {
+      throw new TypeError('Directory options require directory monitoring');
+    }
     return values;
   }
   if (mode === 'active') {
@@ -56,4 +72,4 @@ function normalizeOptions(mode, options = {}) {
   return values;
 }
 
-module.exports = { normalizePaths, normalizeOptions };
+module.exports = { normalizePaths, normalizeOptions, validExclude };

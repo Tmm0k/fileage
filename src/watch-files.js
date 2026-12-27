@@ -1,12 +1,12 @@
 'use strict';
 
-const monitor = require('./monitor');
+const monitor = require('./project-monitor');
 const { normalizeOptions, normalizePaths } = require('./options');
 const { abortError, subscribe } = require('./cancellation');
 
 module.exports = function watchFiles(input, options) {
   const paths = normalizePaths(input);
-  const { signal, intervalMs } = normalizeOptions('watch', options);
+  const { signal, intervalMs, ...directoryOptions } = normalizeOptions('watch', options);
   let engine;
   let unsubscribe;
   let pending;
@@ -51,7 +51,7 @@ module.exports = function watchFiles(input, options) {
         else {
           try {
             unsubscribe = subscribe(signal, close);
-            engine = monitor(paths, deliver, { pollMs: intervalMs, onError: close });
+            engine = monitor(paths, deliver, { ...directoryOptions, pollMs: intervalMs, onError: close });
           } catch (error) {
             close(error);
           }

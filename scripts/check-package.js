@@ -60,10 +60,11 @@ function verifyLibrary() {
   }
 }
 
-async function verifyWatch() {
+async function verifyWatch(args, log) {
+  fs.writeFileSync(join(project, 'sample.txt'), 'example');
   const installed = join(project, 'node_modules', 'fileage-cli');
   const entry = require(join(installed, 'package.json')).bin.fileage;
-  const child = spawn(process.execPath, [join(installed, entry), '--watch', '--json', 'sample.txt'], {
+  const child = spawn(process.execPath, [join(installed, entry), ...args, log, 'sample.txt'], {
     cwd: project, stdio: ['ignore', 'pipe', 'inherit'],
   });
   const closed = once(child, 'close');
@@ -81,6 +82,8 @@ async function verifyWatch() {
     await disconnected;
     fs.unlinkSync(join(project, 'sample.txt'));
     assert.deepEqual(await closed, [0, null]);
+    const logged = fs.readFileSync(join(project, log), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(logged.slice(0, 2), [first, next]);
   } finally {
     clearTimeout(timeout);
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
@@ -96,10 +99,10 @@ async function main() {
   assert.equal(pack.filename, `fileage-cli-${version}.tgz`);
   const files = pack.files.map(file => file.path).sort();
   assert.deepEqual(files, [
-    'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
+    'CHANGELOG.md', 'LICENSE', 'README.md', 'bin/fileage.js', 'package.json', 'src/active.js', 'src/format-age.js',
     'src/metadata.js', 'src/monitor.js', 'src/observation.js', 'src/wait.js', 'src/watch.js',
-    'src/age.js', 'src/cancellation.js', 'src/index.js', 'src/index.mjs',
-    'src/options.js', 'src/watch-files.js',
+    'src/age.js', 'src/cancellation.js', 'src/ignore.js', 'src/index.js', 'src/index.mjs',
+    'src/options.js', 'src/watch-files.js', 'src/watch-log.js', 'src/directory-monitor.js', 'src/project-monitor.js',
     'types/index.d.cts', 'types/index.d.mts',
   ].sort());
 
@@ -115,14 +118,26 @@ async function main() {
   assert.equal(metadata.license, 'MIT');
   const lock = require('../package-lock.json');
   assert.equal(lock.name, 'fileage-cli');
+  assert.equal(lock.version, version);
+  assert.equal(lock.packages[''].version, version);
   assert.equal(lock.packages[''].name, 'fileage-cli');
   assert.equal(lock.packages[''].license, 'MIT');
   assert.deepEqual(fs.readFileSync(join(installed, 'LICENSE')), fs.readFileSync(join(root, 'LICENSE')));
+
+  assert.deepEqual(fs.readFileSync(join(installed, 'CHANGELOG.md')), fs.readFileSync(join(root, 'CHANGELOG.md')));
+  assert.deepEqual(fs.readFileSync(join(installed, 'README.md')), fs.readFileSync(join(root, 'README.md')));
+  assert.deepEqual(metadata.dependencies ?? {}, {});
 
   verifyTypes();
   const now = Date.UTC(2024, 0, 2);
   fs.writeFileSync(join(project, 'clock.cjs'), `Date.now = () => ${now};`);
   assert.match(cli(['--help'], 0), /Usage: fileage/);
+  assert.match(cli(['--help'], 0), /--no-ignore/);
+  assert.match(cli(['watch', '--help'], 0), /fileage watch -j -o activity.ndjson/);
+  assert.match(cli(['--help'], 0), /--output <path>/);
+  fs.mkdirSync(join(project, 'tree'));
+  fs.writeFileSync(join(project, 'tree', '.fileageignore'), 'ok\n!unsupported');
+  assert.match(cli(['--watch', '--json', 'tree'], 1, true), /\.fileageignore.*line 2/);
   assert.equal(cli(['--version'], 0), version);
   assert.equal(npm(['exec', '--offline', '--', 'fileage-cli', '--version'], project).trim(), version);
   const fixture = join(project, 'sample.txt');
@@ -160,7 +175,8 @@ async function main() {
   assert.equal(timeout.results[0].observedQuietMs, null);
   assert.match(cli([...wait, '--timeout', '100', 'sample.txt'], 2, true), /Usage:/);
   verifyLibrary();
-  await verifyWatch();
+  await verifyWatch(['--watch', '--json', '--output'], 'watch.ndjson');
+  await verifyWatch(['watch', '-j', '-o'], 'subcommand.ndjson');
   console.log(`Verified ${pack.filename}: ${files.join(', ')}`);
 }
 

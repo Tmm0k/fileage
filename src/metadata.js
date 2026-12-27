@@ -44,3 +44,4 @@ function readMetadata(path, options) {
 }
 
 module.exports = readMetadata;
+module.exports.describeError = describeError;

@@ -7,7 +7,7 @@ const observe = require('./observation');
 
 // Deliver transitions by operand index. Returning false pauses sampling until resume().
 module.exports = function monitor(paths, onRecord, {
-  watch = fs.watch, pollMs = 1000, read = readMetadata, onReady, onError,
+  watch = fs.watch, pollMs = 1000, read = readMetadata, onReady, onError, logExcludes,
 } = {}) {
   const states = paths.map((path, index) => ({ path, index, name: basename(path) }));
   const groups = new Map();
@@ -46,6 +46,9 @@ module.exports = function monitor(paths, onRecord, {
     const state = pending.values().next().value;
     pending.delete(state);
     const metadata = read(state.path, { bigint: true });
+    if (logExcludes?.(null, metadata.stats)) {
+      throw new Error(`watched operand now aliases the log: ${JSON.stringify(state.path)}`);
+    }
     const record = observe(state, metadata, Date.now());
     if (record) paused = onRecord(record, state.index) === false;
     if (stopped) return;
@@ -61,6 +64,12 @@ module.exports = function monitor(paths, onRecord, {
       return;
     }
     schedule();
+  }
+
+  function pause() {
+    paused = true;
+    clearImmediate(immediate);
+    immediate = null;
   }
 
   function resume() {
@@ -131,5 +140,5 @@ module.exports = function monitor(paths, onRecord, {
     schedule();
   }
 
-  return { stop, resume, finish, verify };
+  return { stop, pause, resume, finish, verify };
 };
